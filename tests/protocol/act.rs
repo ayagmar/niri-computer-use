@@ -1434,6 +1434,16 @@ async fn scroll_refuses_notches_past_the_cap_at_the_signed_extremes() {
     }
 }
 
+/// `key` holds its keys at most 10 seconds in all, and sends nothing when refused.
+#[tokio::test]
+async fn held_keys_are_bounded() {
+    let mut desk = Desk::start("act-held-bounded", "").await;
+    let held = json!({"keys": ["w", "a"], "hold_ms": 5001, "expect": "none"});
+    let result = desk.server.call("key", held).await;
+    assert!(mistake(&result).contains("`hold_ms`"), "{result}");
+    assert!(!desk.fixture.path(MARKER).exists());
+}
+
 #[tokio::test]
 async fn a_point_is_a_pixel_or_an_element_ref_of_this_lease() {
     let mut desk = Desk::start("act-element", "").await;
@@ -1662,6 +1672,10 @@ async fn input_tools_refuse_on_a_locked_screen_before_anything_else() {
             json!({"screenshot_ref": id, "x": 10, "y": 10, "notches_y": 1}),
         ),
         ("key", json!({"keys": ["ctrl+s"], "expect": "none"})),
+        (
+            "key",
+            json!({"keys": ["w"], "hold_ms": 500, "expect": "none"}),
+        ),
         ("type_text", json!({"text": "x", "expect": "none"})),
     ] {
         let refused = desk.server.call(tool, arguments).await;

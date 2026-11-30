@@ -138,7 +138,7 @@ const PROPERTIES: [(&str, usize); 14] = [
     ("click", 9),
     ("drag", 6),
     ("scroll", 7),
-    ("key", 4),
+    ("key", 5),
     ("type_text", 7),
     ("shell_panel", 3),
     ("release_desktop", 1),
@@ -147,7 +147,7 @@ const PROPERTIES: [(&str, usize); 14] = [
 
 /// `(tool, JSON pointer into its properties, expected value)`: advertised defaults and
 /// bounds. Null means the field has no default.
-fn advertised() -> [(&'static str, &'static str, Value); 21] {
+fn advertised() -> [(&'static str, &'static str, Value); 23] {
     [
         // 1280, but none for a zoom, so the description says so instead.
         ("screenshot", "/max_width/default", Value::Null),
@@ -167,6 +167,8 @@ fn advertised() -> [(&'static str, &'static str, Value); 21] {
         ("scroll", "/notches_y/default", json!(0)),
         ("key", "/keys/minItems", json!(1)),
         ("key", "/keys/maxItems", json!(16)),
+        ("key", "/hold_ms/default", Value::Null),
+        ("key", "/hold_ms/maximum", json!(10000)),
         ("type_text", "/submit/default", json!(false)),
         ("type_text", "/via/default", json!("keys")),
         ("type_text", "/paste_keys/default", Value::Null),

@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - A Nix flake. `nix build` in a clone builds the binary against the nixos-unstable nixpkgs `flake.lock` pins, for `x86_64-linux` and `aarch64-linux`, with the skill and the Noctalia plugin under `share/niri-computer-use`.
+- `key` takes `hold_ms`: each combination is held down that long before it is let go, at most 10 seconds per call in all, as for walking in a game or a key the app repeats while held. Focus moving or the layout changing lets the key go at once (`interrupted`, with how long it was held in `detail`); a denied app or a locked screen lets it go and fails the call.
 
 ## 0.2.0 - 2026-11-26
 

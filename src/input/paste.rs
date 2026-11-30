@@ -128,7 +128,7 @@ pub(crate) async fn paste(
     let keeper = Keeper::start(text.as_bytes()).await?;
     let (report, done) = oneshot::channel();
     let mut aftercare = Some(Aftercare { keeper, report });
-    let keys = Typing::Keys(vec![combo.to_owned()]);
+    let keys = Typing::keys(vec![combo.to_owned()]);
     let typed = keyboard::type_input_then(input, keys, expect, &mut aftercare).await;
     let done = match aftercare {
         // Nothing committed the key, so it never went out.

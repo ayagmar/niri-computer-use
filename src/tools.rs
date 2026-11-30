@@ -1,6 +1,7 @@
 //! MCP tool definitions. Each tool only translates the call into a module call.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use base64::Engine as _;
 use niri_ipc::Action;
@@ -694,6 +695,16 @@ struct KeyArgs {
     /// The window that must have focus: `{"window_id": <id>}`, `{"app_id": "<app_id>"}`,
     /// or `"none"` to skip the check, as for a shell panel.
     expect: ExpectArg,
+    /// Hold each combination down this long, as for walking in a game; at most 10000 ms in
+    /// all.
+    #[schemars(
+        with = "u32",
+        range(min = 1, max = 10000),
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold_ms: Option<u32>,
     /// Also return a screenshot once the screen settles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     screenshot: bool,
@@ -1310,7 +1321,13 @@ impl Server {
         });
         flag(&mut logged, "screenshot", args.screenshot);
         flag(&mut logged, "element_changes", args.element_changes);
-        let typing = Typing::Keys(args.keys);
+        if let (Some(ms), Some(fields)) = (args.hold_ms, logged.as_object_mut()) {
+            fields.insert("hold_ms".to_owned(), ms.into());
+        }
+        let typing = Typing::Keys {
+            combos: args.keys,
+            hold: args.hold_ms.map(|ms| Duration::from_millis(ms.into())),
+        };
         let keying = Keying {
             typing,
             expect: args.expect.into(),
@@ -1619,7 +1636,7 @@ impl Server {
             if !(100..=MAX_WAIT_MS).contains(&args.timeout_ms) {
                 return Ok(invalid("`timeout_ms` must be 100 to 30000"));
             }
-            let limit = std::time::Duration::from_millis(args.timeout_ms.into());
+            let limit = Duration::from_millis(args.timeout_ms.into());
             let until = match args.until.until() {
                 Ok(until) => until,
                 Err(message) => return Ok(invalid(&message)),
@@ -2661,7 +2678,7 @@ mod tests {
         reason = "the test reports the list's size, which the ceilings and the results are set from"
     )]
     fn the_tool_list_stays_within_its_budget() {
-        for (profile, ceiling) in [("observe", 7_125), ("act", 24_600), ("full", 28_000)] {
+        for (profile, ceiling) in [("observe", 7_125), ("act", 24_900), ("full", 28_300)] {
             let (server, dir) = listing_everything(&format!("budget-{profile}"), profile);
             let tools = server.tool_router.list_all();
             let size = serde_json::to_string(&serde_json::json!({ "tools": tools }))

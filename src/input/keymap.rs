@@ -107,7 +107,7 @@ pub(super) fn plan(map: &str, group: u32, typing: &Typing) -> Result<Plan, CallE
         ));
     }
     let (text, submit) = match typing {
-        Typing::Keys(combos) => {
+        Typing::Keys { combos, .. } => {
             let keys = combos
                 .iter()
                 .map(|combo| combo_key(&keymap, group, combo))
@@ -808,7 +808,7 @@ mod tests {
     }
 
     fn combo(group: u32, combo: &str) -> Key {
-        let [key] = <[Key; 1]>::try_from(keys(group, &Typing::Keys(vec![combo.into()]))).unwrap();
+        let [key] = <[Key; 1]>::try_from(keys(group, &Typing::keys(vec![combo.into()]))).unwrap();
         key
     }
 
@@ -851,7 +851,7 @@ mod tests {
 
     #[test]
     fn a_name_that_is_no_keysym_is_refused_as_unknown() {
-        let keys = Typing::Keys(vec!["Nonsense".into()]);
+        let keys = Typing::keys(vec!["Nonsense".into()]);
         let Err(CallError::Tool(error)) = plan(&map(), 0, &keys) else {
             panic!("a name that is no keysym was planned");
         };
@@ -861,7 +861,7 @@ mod tests {
     /// The refusal names every layout, so it doesn't read as a layout switch away.
     #[test]
     fn a_combination_no_layout_has_is_refused_as_absent_from_all() {
-        let keys = Typing::Keys(vec!["eacute".into()]);
+        let keys = Typing::keys(vec!["eacute".into()]);
         let Err(CallError::Tool(error)) = plan(&map(), 1, &keys) else {
             panic!("a keysym in no layout was planned");
         };
@@ -888,9 +888,9 @@ mod tests {
 
     #[test]
     fn unknown_or_control_characters_and_missing_key_names_refuse() {
-        for typing in [text("ok\u{7}"), Typing::Keys(vec!["eacute".into()])] {
+        for typing in [text("ok\u{7}"), Typing::keys(vec!["eacute".into()])] {
             assert!(plan(&map(), 0, &typing).is_err());
         }
-        assert!(plan(&map(), 2, &Typing::Keys(vec!["a".into()])).is_err());
+        assert!(plan(&map(), 2, &Typing::keys(vec!["a".into()])).is_err());
     }
 }

@@ -62,6 +62,7 @@ When three actions in a row change nothing toward the goal, stop and tell the us
 - A web form field that reformats what is typed into it, such as an amount, a phone number or a date that gains separators, can keep only the first character of typed text while `type_text` reports `sent`: its page undoes keys that come before the page's timer has run. Paste into such a field with `via: "paste"`, after `key` `ctrl+a` to replace what it holds, and check the field on a screenshot.
 - Never type a password or other secret unless the user gave it to you for that.
 - `click`, `drag` and `scroll` can hold `keys: ["ctrl", "shift"]`, up to five modifiers (shift, ctrl, alt, altgr, super).
+- To hold a key, as for walking in a game or a key the app repeats while held, pass `hold_ms` to `key`: each combination stays down that long, at most 10000 ms per call in all. Moving focus lets it go early (`interrupted`).
 
 ### Typing text, then sending it
 
