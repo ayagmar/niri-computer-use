@@ -2360,3 +2360,13 @@ Dependabot's five open updates (#67, #68, #76, #79, #80) in one change, checked 
 - Cargo builds the crate from the repository's `Cargo.lock`, vendored by `cargoLock.lockFile`, so Nix needs no hash for the dependencies. The source is only what the build reads: the manifests, `src`, the harness's manifest and `src` (a workspace member, without which cargo can't load the workspace), the skill and the Noctalia plugin without its `tests`, which the release tarball leaves out too.
 - The check phase is off. The unit tests read files root owns, run programs from `/usr/bin` and start a fake niri, none of which the build sandbox has; `make test` runs them.
 - The package holds the skill and the plugin under `share/niri-computer-use`, the layout the install script gives `~/.local/share/niri-computer-use`. It brings no `grim`, `loginctl` or `notify-send`: the server runs `grim` and `notify-send` from the client's `PATH` and `loginctl` from the desktop path, whose default includes `/run/current-system/sw/bin`, as for every other build.
+
+## 2026-11-30: building the flake in CI
+
+- CI's `nix` job runs `nix build -L` on `ubuntu-24.04` and `ubuntu-24.04-arm`, so a change that breaks the flake, such as a `rust-version` newer than the pinned nixpkgs' Rust, fails CI and the release gate. Nix comes from `cachix/install-nix-action`, which turns on flakes and installs Nix 2.36.0.
+
+| Action | Version | Published | Commit |
+|---|---|---|---|
+| `cachix/install-nix-action` | v32.1.0 | 2026-11-23 | `382a9ed9481c7c1f94f68b72ef105b3417c73877` |
+
+v32.1.0 is the newest release at least 7 days old. Its commit is the one its tag names (`git ls-remote`; the tag isn't annotated). v32 drops `x86_64-darwin`, which CI doesn't use.
