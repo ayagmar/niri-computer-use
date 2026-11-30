@@ -25,14 +25,14 @@ It offers up to 22 tools over stdio: reading the desktop, screenshots it can sav
 
 Release builds exist for x86_64 and aarch64 Linux, and both need glibc 2.39 or newer and libxkbcommon. Either way you need niri 26.04, and `grim` and `loginctl` at run time, plus `notify-send` if you turn on `confirm_lease`.
 
-Two ways to install, both giving the same server:
+Three ways to install, all giving the same server:
 
-| | Install script | Cargo |
-|---|---|---|
-| Gets | The release binary for your machine, checked against its `.sha256` | The crate from crates.io, built on your machine |
-| Binary | `~/.local/bin/niri-computer-use` | `~/.cargo/bin/niri-computer-use` |
-| Skill | Installed and linked for Claude Code, Pi and Codex | From the skills CLI or the clone, below |
-| Update | Run the script again | Run `cargo install` again |
+| | Install script | Cargo | Nix |
+|---|---|---|---|
+| Gets | The release binary for your machine, checked against its `.sha256` | The crate from crates.io, built on your machine | The repository's flake, built with the Rust of the nixpkgs it pins |
+| Binary | `~/.local/bin/niri-computer-use` | `~/.cargo/bin/niri-computer-use` | `result/bin/niri-computer-use` in the clone |
+| Skill | Installed and linked for Claude Code, Pi and Codex | From the skills CLI or the clone, below | In the package, under `result/share/niri-computer-use/skills` |
+| Update | Run the script again | Run `cargo install` again | Run `git pull` and `nix build` again |
 
 **With the install script.** Pipe it into `sh`, or download it with `curl -fsSLO` to read it first. It puts the binary in `~/.local/bin`, copies the skill that tells your agents how to use the server to `~/.local/share/niri-computer-use`, links it from `~/.claude/skills` and `~/.agents/skills`, links the Noctalia plugin when Noctalia is installed, and ends with the steps in the Quickstart below. [The install script](https://ayagmar.github.io/niri-computer-use/start/install-script/) lists every file it writes, what it checks, `NCU_VERSION` and `NCU_BIN_DIR`, and how to uninstall.
 
@@ -52,7 +52,9 @@ The crate holds no skill. Install it with the [skills CLI](https://skills.sh), w
 npx skills add ayagmar/niri-computer-use --skill niri-computer-use --agent claude-code --agent pi --agent codex -g
 ```
 
-[Install](https://ayagmar.github.io/niri-computer-use/start/install/) has the full steps, among them building from a clone, installing by hand from the tarball and updating while agents run.
+**With Nix.** The repository is a flake: `nix build` in a clone builds the binary into `result/bin`, with the skill and the Noctalia plugin under `result/share/niri-computer-use`. To update, run `git pull` and `nix build` again in the clone.
+
+[Install](https://ayagmar.github.io/niri-computer-use/start/install/) has the full steps, among them building from a clone, building with Nix, installing by hand from the tarball and updating while agents run.
 
 ## Quickstart
 
