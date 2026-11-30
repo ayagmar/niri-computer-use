@@ -167,6 +167,7 @@ fn arguments(tool: &str, window: &Window, shot: &str) -> Option<Value> {
         "launch" => json!({"preset": "compat"}),
         "niri_action" => json!({"action": {"FocusWorkspaceDown": {}}}),
         "pointer_move" | "click" => json!({"screenshot_ref": shot, "x": 10, "y": 10}),
+        "pointer_move_relative" => json!({"dx": 10}),
         "drag" => json!({"screenshot_ref": shot, "from": at(10), "to": at(20)}),
         "scroll" => json!({"screenshot_ref": shot, "x": 10, "y": 10, "notches_y": 1}),
         "key" => json!({"keys": ["Escape"], "expect": expect}),

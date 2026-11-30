@@ -1,5 +1,6 @@
 //! The pointer tools' work (plan §6, §8): aim at pixels of a screenshot ref, then send the
-//! gesture through a virtual pointer bound to that screenshot's output.
+//! gesture through a virtual pointer bound to that screenshot's output; or move the
+//! pointer by a distance from wherever it is (`nudge`).
 //!
 //! A point is a pixel of the screenshot, or an accessible element `elements` listed,
 //! whose place is worked out again from niri and the accessibility bus right before the
@@ -29,7 +30,7 @@ use crate::control::cleanup;
 use crate::control::desk::partway;
 use crate::control::marker::{self, Marker, Written};
 use crate::control::runtime::RuntimeDir;
-use crate::coords::{ImagePx, LayoutPt, ProtocolPt};
+use crate::coords::{ImagePx, LayoutDelta, LayoutPt, ProtocolPt};
 use crate::error::{CallError, ErrorName, ToolError};
 use crate::live;
 use crate::niri::events::Motion;
@@ -57,6 +58,8 @@ const MAX_NOTCHES: i32 = 10;
 const GESTURE_READING: Duration = Duration::from_secs(1);
 /// The wheel notches one call may turn each way.
 const NOTCHES: RangeInclusive<i32> = -MAX_NOTCHES..=MAX_NOTCHES;
+/// How far one relative motion may move the pointer each way, in logical pixels.
+const MAX_DISTANCE: i32 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Button {
@@ -376,7 +379,7 @@ pub(crate) async fn point(
     let display = input.display.path().map_err(Clone::clone)?;
     let held = Held::prepare(input, waiter.view(), keys).await?;
     act::fresh_lock(input.niri).await?;
-    let pointer = Pointer::bind(display, niri::pid(socket).await?, &shot.output).await?;
+    let pointer = Pointer::bind(display, niri::pid(socket).await?, Some(&shot.output)).await?;
     let pressing = Pressing { tool, button };
     let device = Device::new(pointer, input.runtime, pressing, &shot.output, held).await?;
     let gate = Gate {
@@ -430,6 +433,62 @@ async fn send(
         Some(gate.waiter.view()),
         detail,
     )))
+}
+
+/// Moves the pointer by `delta` from wherever it is, through a virtual pointer bound to no
+/// output: niri moves its pointer by it, as for a mouse, and sends it to the app under the
+/// pointer as relative motion, which an app that locked the pointer reads instead. No
+/// screenshot aims it, so there is no ref to check and no output to map through. It
+/// presses nothing, so it writes no input-dirty marker. `observed` is `sent` once niri
+/// handled it.
+pub(crate) async fn nudge(input: Input<'_>, delta: LayoutDelta) -> Result<Outcome, CallError> {
+    check_distance(delta)?;
+    act::aim_at(input.niri, act::About::Focused).await;
+    let mut waiter = niri::waiter(input.niri.events).await?;
+    if let Some(refused) = policy::refuse_input(input.policy, focused_app_id(waiter.view())) {
+        return Err(refused.into());
+    }
+    let display = input.display.path().map_err(Clone::clone)?;
+    let mut pointer = Pointer::bind(display, niri::pid(input.niri.socket).await?, None).await?;
+    // The last look, right before the motion, as binding can take a while.
+    act::fresh_lock(input.niri).await?;
+    waiter.moved().await.map_err(|reason| {
+        ToolError::new(
+            ErrorName::UpstreamError,
+            format!("{reason}; nothing was sent"),
+        )
+    })?;
+    if let Some(refused) = policy::refuse_input(input.policy, focused_app_id(waiter.view())) {
+        return Err(refused.into());
+    }
+    input.niri.desk.sending()?;
+    pointer.send(Step::Relative(delta))?;
+    if let Err(error) = pointer.sync().await {
+        let detail = format!(
+            "{}; the motion went out and may have moved the pointer",
+            error.detail
+        );
+        return Ok(Outcome::uncertain(None, Some(waiter.view()), detail));
+    }
+    if let Waited::Lost(reason) = waiter.until(Duration::ZERO, |_| None::<()>).await {
+        return Ok(Outcome::uncertain(Some(true), Some(waiter.view()), reason));
+    }
+    Ok(Outcome::seen(Observed::Sent, waiter.view(), Vec::new()))
+}
+
+/// Refuses a relative motion that moves nowhere or further than `MAX_DISTANCE` either way.
+fn check_distance(delta: LayoutDelta) -> Result<(), CallError> {
+    let mistake = |message: String| Err(CallError::InvalidArguments(message));
+    if delta == (LayoutDelta { dx: 0, dy: 0 }) {
+        return mistake("`dx` and `dy` must not both be 0".to_owned());
+    }
+    let distances = -MAX_DISTANCE..=MAX_DISTANCE;
+    if !distances.contains(&delta.dx) || !distances.contains(&delta.dy) {
+        return mistake(format!(
+            "`dx` and `dy` must each be -{MAX_DISTANCE} to {MAX_DISTANCE} logical pixels"
+        ));
+    }
+    Ok(())
 }
 
 /// Where `spot` is in the layout: a pixel's centre, or an element's, which must lie in
@@ -1069,6 +1128,16 @@ mod tests {
         assert!(scroll(0, -11).check().is_err());
     }
 
+    #[test]
+    fn a_relative_motion_moves_somewhere_and_not_too_far() {
+        let delta = |dx, dy| check_distance(LayoutDelta { dx, dy });
+        assert!(delta(-10_000, 0).is_ok());
+        assert!(delta(0, 10_000).is_ok());
+        assert!(delta(0, 0).is_err());
+        assert!(delta(10_001, 0).is_err());
+        assert!(delta(1, i32::MIN).is_err());
+    }
+
     const UNLOCKED: &str = r#"{"locked": false}"#;
     const LOCKED: &str = r#"{"locked": true}"#;
 
@@ -1101,8 +1170,8 @@ mod tests {
         marker_left: bool,
     }
 
-    /// A fake niri with its runtime directory and desk, and a Noctalia that gives
-    /// `replies` (`noctalia_answers`).
+    /// A fake niri with its runtime directory and desk, a Noctalia that gives `replies`
+    /// (`noctalia_answers`), and the policy, none unless a test sets one.
     struct Bench {
         dir: std::path::PathBuf,
         niri: wayland::Compositor,
@@ -1112,6 +1181,7 @@ mod tests {
         events: niri::events::EventStream,
         desk: crate::control::desk::Desk,
         live: live::Live,
+        policy: policy::Loaded,
     }
 
     impl Bench {
@@ -1150,6 +1220,7 @@ mod tests {
                 events,
                 desk,
                 live,
+                policy: policy::Loaded::Missing,
             }
         }
 
@@ -1167,7 +1238,7 @@ mod tests {
                 },
                 display: &self.env.display,
                 runtime: &self.runtime,
-                policy: &policy::Loaded::Missing,
+                policy: &self.policy,
                 a11y: None,
             }
         }
@@ -1486,7 +1557,7 @@ mod tests {
     /// A device for a left click on `bench`'s output, its marker written.
     async fn click_device(bench: &Bench) -> Result<Device, ToolError> {
         let output = wayland::OUTPUT;
-        let pointer = Pointer::bind(bench.niri.display(), std::process::id(), output)
+        let pointer = Pointer::bind(bench.niri.display(), std::process::id(), Some(output))
             .await
             .unwrap();
         let pressing = Pressing {
@@ -1494,6 +1565,58 @@ mod tests {
             button: Some(Button::Left),
         };
         Device::new(pointer, &bench.runtime, pressing, output, None).await
+    }
+
+    /// A relative motion goes out as one `motion` request of its distance, through a pointer
+    /// bound to no output, presses nothing and leaves no marker.
+    #[tokio::test]
+    async fn a_relative_motion_goes_out_as_its_distance_and_presses_nothing() {
+        let bench = Bench::start("pointer-relative", Vec::new());
+        bench.events.desktop().await.unwrap();
+        let delta = LayoutDelta { dx: 40, dy: -25 };
+        let outcome = nudge(bench.input(), delta).await.unwrap();
+        assert_eq!(outcome.observed, Observed::Sent, "{:?}", outcome.detail);
+        let seen = bench.niri.seen();
+        let aimed: Vec<_> = seen
+            .aimed
+            .iter()
+            .map(|aimed| (aimed.output.clone(), aimed.input))
+            .collect();
+        assert_eq!(aimed, [(None, Pointed::Relative(40.0, -25.0))]);
+        assert!(seen.buttons.is_empty(), "{:?}", seen.buttons);
+        assert!(marker::read(&bench.runtime).is_none());
+        std::fs::remove_dir_all(&bench.dir).unwrap();
+    }
+
+    /// On a locked screen, a relative motion sends nothing.
+    #[tokio::test]
+    async fn a_relative_motion_on_a_locked_screen_sends_nothing() {
+        let bench = Bench::start("pointer-relative-locked", vec![(Duration::ZERO, LOCKED)]);
+        bench.events.desktop().await.unwrap();
+        let delta = LayoutDelta { dx: 40, dy: 0 };
+        let Err(CallError::Tool(error)) = nudge(bench.input(), delta).await else {
+            panic!("the motion wasn't refused");
+        };
+        assert_eq!(error.name, ErrorName::ScreenLocked, "{}", error.detail);
+        assert_eq!(bench.niri.seen().aimed, []);
+        std::fs::remove_dir_all(&bench.dir).unwrap();
+    }
+
+    /// While the focused app is on the deny list, a relative motion is refused and sends
+    /// nothing.
+    #[tokio::test]
+    async fn a_relative_motion_to_a_denied_app_sends_nothing() {
+        let mut bench = Bench::start("pointer-relative-denied", Vec::new());
+        let rule = format!("deny_input_app_ids = [\"{}\"]\n", wayland::APP_ID);
+        bench.policy = policy::Loaded::Valid(policy::parse(&rule, false).unwrap());
+        bench.events.desktop().await.unwrap();
+        let delta = LayoutDelta { dx: 40, dy: 0 };
+        let Err(CallError::Tool(error)) = nudge(bench.input(), delta).await else {
+            panic!("the motion wasn't refused");
+        };
+        assert_eq!(error.name, ErrorName::AppDenied, "{}", error.detail);
+        assert_eq!(bench.niri.seen().aimed, []);
+        std::fs::remove_dir_all(&bench.dir).unwrap();
     }
 
     // The user's stop key sets the stop flag while a click's last look reads niri's events,

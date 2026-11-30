@@ -117,7 +117,7 @@ impl Seen {
 }
 
 /// A virtual pointer's input whose effect depends on where the pointer is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Aimed {
     /// The output the pointer is bound to, by name.
     pub(crate) output: Option<String>,
@@ -134,10 +134,12 @@ pub(crate) struct Aimed {
     pub(crate) input: Pointed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Pointed {
     /// `motion_absolute`: x, y and their extents.
     Motion(u32, u32, u32, u32),
+    /// `motion`: the distance right and down.
+    Relative(f64, f64),
     Press(u32),
     Wheel,
 }
@@ -1292,8 +1294,10 @@ impl Dispatch<ZwlrVirtualPointerV1, Option<OutputId>> for State {
             zwlr_virtual_pointer_v1::Request::AxisDiscrete { .. } => {
                 state.aimed(output, Pointed::Wheel);
             }
-            zwlr_virtual_pointer_v1::Request::Motion { .. }
-            | zwlr_virtual_pointer_v1::Request::Axis { .. }
+            zwlr_virtual_pointer_v1::Request::Motion { dx, dy, .. } => {
+                state.aimed(output, Pointed::Relative(dx, dy));
+            }
+            zwlr_virtual_pointer_v1::Request::Axis { .. }
             | zwlr_virtual_pointer_v1::Request::Frame
             | zwlr_virtual_pointer_v1::Request::AxisSource { .. }
             | zwlr_virtual_pointer_v1::Request::AxisStop { .. }

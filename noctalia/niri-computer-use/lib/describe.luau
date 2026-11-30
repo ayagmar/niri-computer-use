@@ -49,6 +49,7 @@ local GLYPHS = {
   status = "circle-check",
   click = "pointer",
   pointer_move = "pointer",
+  pointer_move_relative = "pointer",
   drag = "drag-drop",
   scroll = "arrows-vertical",
   type_text = "keyboard",
@@ -269,6 +270,9 @@ local DOING: { [string]: (args: any, app: string?, tr: Tr) -> string } = {
     return clickDoing(args, tr)
   end,
   pointer_move = function(_, _, tr)
+    return tr("overlay.move")
+  end,
+  pointer_move_relative = function(_, _, tr)
     return tr("overlay.move")
   end,
   drag = function(_, _, tr)

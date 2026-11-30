@@ -63,6 +63,7 @@ When three actions in a row change nothing toward the goal, stop and tell the us
 - Never type a password or other secret unless the user gave it to you for that.
 - `click`, `drag` and `scroll` can hold `keys: ["ctrl", "shift"]`, up to five modifiers (shift, ctrl, alt, altgr, super).
 - To hold a key, as for walking in a game or a key the app repeats while held, pass `hold_ms` to `key`: each combination stays down that long, at most 10000 ms per call in all. Moving focus lets it go early (`interrupted`).
+- `pointer_move_relative` moves the pointer by `dx`, `dy` logical pixels from where it is, with no `screenshot_ref`. Use it for an app that locks the pointer, such as a game's camera, which ignores `pointer_move`; to reach a place on the screen, use `pointer_move`.
 
 ### Typing text, then sending it
 

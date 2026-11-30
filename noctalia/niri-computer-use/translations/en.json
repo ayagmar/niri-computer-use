@@ -165,6 +165,7 @@
     "wait_for": "Waited for the screen",
     "status": "Checked readiness",
     "pointer_move": "Moved the pointer",
+    "pointer_move_relative": "Moved the pointer",
     "drag": "Dragged",
     "scroll": "Scrolled",
     "close_window": "Closed a window",

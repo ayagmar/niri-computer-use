@@ -197,3 +197,14 @@ Moves to `from`, waits 50 ms, presses the button, waits 50 ms, moves to `to` in 
 
 Moves to the pixel and turns the wheel by whole notches, the vertical axis first: for each axis, one frame of `axis_discrete` with 15 per notch, as niri's own wheel uses, then `axis_source` wheel. Apps scroll by their own amount per notch.
 
+### `pointer_move_relative`
+
+| Argument | Value |
+|---|---|
+| `dx` | logical pixels right, negative for left; default 0 |
+| `dy` | logical pixels down, negative for up; default 0 |
+
+Moves the pointer by that distance from wherever it is, as a mouse does. It takes no `screenshot_ref`: nothing aims it, so there is no ref or output to check, and the distance is in the layout's logical pixels, the units of `outputs[].logical`, not a screenshot's. At least one of `dx` and `dy` must be nonzero, and each at most 10000 either way (otherwise an argument mistake). It runs through the same gate as the other action tools, refuses with `app_denied` when the focused window's `app_id` is on the deny list, and reads the lock state again right before the motion.
+
+The motion goes out as one `motion` request of a virtual pointer bound to no output. niri moves its pointer by the distance, within the outputs, and sends it to the app under the pointer as relative motion too. An app that locked the pointer, such as a game's camera or a 3D viewport, gets only the relative motion, while `pointer_move` moves the pointer to a place and sends none, so such an app ignores it. Nothing is pressed, so no input-dirty marker is written. `observed` is `sent` once niri has handled it.
+

@@ -1,7 +1,8 @@
-//! A virtual pointer (`zwlr_virtual_pointer_v1`), bound to one output, on a Wayland
-//! connection of its own to niri. niri maps its absolute motion onto that output (plan
-//! §8). Every round trip has a deadline, and dropping the pointer releases the buttons it
-//! still holds before destroying it: niri releases nothing when a device goes (M0, C8).
+//! A virtual pointer (`zwlr_virtual_pointer_v1`) on a Wayland connection of its own to
+//! niri, bound to one output for absolute motion, which niri maps onto that output (plan
+//! §8), or to none for relative motion only. Every round trip has a deadline, and dropping
+//! the pointer releases the buttons it still holds before destroying it: niri releases
+//! nothing when a device goes (M0, C8).
 
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -21,7 +22,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_man
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
 use super::wayland::{Synced, connect, read_pending, roundtrip};
-use crate::coords::ProtocolPt;
+use crate::coords::{LayoutDelta, ProtocolPt};
 use crate::error::{ErrorName, ToolError};
 
 /// For connecting and for each round trip.
@@ -39,6 +40,8 @@ pub(crate) enum Axis {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
     Motion(ProtocolPt),
+    /// A motion by a distance from wherever the pointer is.
+    Relative(LayoutDelta),
     /// An evdev button code, such as 272 for the left button.
     Press(u32),
     Release(u32),
@@ -50,6 +53,7 @@ pub(crate) enum Step {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Wire {
     MotionAbsolute(ProtocolPt),
+    Motion(f64, f64),
     Button(u32, ButtonState),
     AxisDiscrete(Axis, f64, i32),
     AxisSourceWheel,
@@ -61,6 +65,7 @@ enum Wire {
 fn wire(step: Step) -> Vec<Wire> {
     let request = match step {
         Step::Motion(point) => Wire::MotionAbsolute(point),
+        Step::Relative(delta) => Wire::Motion(f64::from(delta.dx), f64::from(delta.dy)),
         Step::Press(button) => Wire::Button(button, ButtonState::Pressed),
         Step::Release(button) => Wire::Button(button, ButtonState::Released),
         Step::Wheel(axis, notches) => {
@@ -124,11 +129,11 @@ pub(crate) struct Pointer {
 
 impl Pointer {
     /// Connects to the Wayland display at `display`, checks that `niri_pid` serves it, and
-    /// creates a virtual pointer bound to the output named `output`.
+    /// creates a virtual pointer bound to the output named `output`, or to none.
     pub(crate) async fn bind(
         display: &Path,
         niri_pid: u32,
-        output: &str,
+        output: Option<&str>,
     ) -> Result<Self, ToolError> {
         let deadline = Instant::now() + DEADLINE;
         let connection = connect(display, niri_pid).await?;
@@ -150,15 +155,14 @@ impl Pointer {
         roundtrip(&connection, &mut queue, &mut state, &readable, deadline).await?;
         let (seat, manager) = bind_globals(&registry, &state, &handle)?;
         roundtrip(&connection, &mut queue, &mut state, &readable, deadline).await?;
-        let (found, global) = state
-            .outputs
-            .iter()
-            .find(|(_, name, global)| name == output && !state.removed.contains(global))
-            .map(|(found, _, global)| (found.clone(), *global))
-            .ok_or_else(|| upstream(&format!("niri's Wayland display has no output {output:?}")))?;
-        state.bound = Some(global);
-        let device =
-            manager.create_virtual_pointer_with_output(Some(&seat), Some(&found), &handle, ());
+        let found = output.map(|output| state.output(output)).transpose()?;
+        state.bound = found.as_ref().map(|(_, global)| *global);
+        let device = manager.create_virtual_pointer_with_output(
+            Some(&seat),
+            found.as_ref().map(|(found, _)| found),
+            &handle,
+            (),
+        );
         Ok(Self {
             connection,
             queue,
@@ -179,6 +183,7 @@ impl Pointer {
                     self.device
                         .motion_absolute(time, at.x, at.y, at.x_extent, at.y_extent);
                 }
+                Wire::Motion(dx, dy) => self.device.motion(time, dx, dy),
                 Wire::Button(button, state) => self.device.button(time, button, state),
                 Wire::AxisDiscrete(axis, value, notches) => {
                     self.device.axis_discrete(time, axis.into(), value, notches);
@@ -199,7 +204,7 @@ impl Pointer {
             Step::Release(button) if flushed.is_ok() => {
                 self.pressed.retain(|held| *held != button);
             }
-            Step::Release(_) | Step::Motion(_) | Step::Wheel(..) => {}
+            Step::Release(_) | Step::Motion(_) | Step::Relative(_) | Step::Wheel(..) => {}
         }
         flushed
     }
@@ -294,6 +299,17 @@ fn bind_globals(
         }
     }
     Ok((seat, manager))
+}
+
+impl State {
+    /// The output named `name` that niri still offers, with its global.
+    fn output(&self, name: &str) -> Result<(WlOutput, u32), ToolError> {
+        self.outputs
+            .iter()
+            .find(|(_, offered, global)| offered == name && !self.removed.contains(global))
+            .map(|(found, _, global)| (found.clone(), *global))
+            .ok_or_else(|| upstream(&format!("niri's Wayland display has no output {name:?}")))
+    }
 }
 
 impl Synced for State {
@@ -420,6 +436,10 @@ mod tests {
         assert_eq!(
             wire(Step::Press(272)),
             [Wire::Button(272, ButtonState::Pressed), Wire::Frame]
+        );
+        assert_eq!(
+            wire(Step::Relative(LayoutDelta { dx: -12, dy: 5 })),
+            [Wire::Motion(-12.0, 5.0), Wire::Frame]
         );
     }
 }

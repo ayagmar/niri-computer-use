@@ -56,6 +56,7 @@ fn expected(name: &str) -> (Value, Value) {
         "niri_action" => (json!([false, true, false]), json!(["action"])),
         "screenshot" => (json!([true, null, null]), json!(["target"])),
         "pointer_move" => (json!([false, false, true]), json!(["screenshot_ref"])),
+        "pointer_move_relative" => (json!([false, false, false]), json!(null)),
         "click" => (json!([false, true, false]), json!(["screenshot_ref"])),
         "drag" => (
             json!([false, true, false]),
@@ -92,6 +93,7 @@ async fn the_tools_say_what_they_change_and_what_they_take() {
             "launch",
             "niri_action",
             "pointer_move",
+            "pointer_move_relative",
             "release_desktop",
             "screenshot",
             "scroll",
@@ -128,13 +130,14 @@ async fn the_tools_say_what_they_change_and_what_they_take() {
 }
 
 /// How many arguments each tool takes; tools not listed take none.
-const PROPERTIES: [(&str, usize); 14] = [
+const PROPERTIES: [(&str, usize); 15] = [
     ("screenshot", 6),
     ("launch", 3),
     ("niri_action", 2),
     ("focus", 3),
     ("close_window", 2),
     ("pointer_move", 5),
+    ("pointer_move_relative", 3),
     ("click", 9),
     ("drag", 6),
     ("scroll", 7),
@@ -147,7 +150,7 @@ const PROPERTIES: [(&str, usize); 14] = [
 
 /// `(tool, JSON pointer into its properties, expected value)`: advertised defaults and
 /// bounds. Null means the field has no default.
-fn advertised() -> [(&'static str, &'static str, Value); 23] {
+fn advertised() -> [(&'static str, &'static str, Value); 26] {
     [
         // 1280, but none for a zoom, so the description says so instead.
         ("screenshot", "/max_width/default", Value::Null),
@@ -169,6 +172,9 @@ fn advertised() -> [(&'static str, &'static str, Value); 23] {
         ("key", "/keys/maxItems", json!(16)),
         ("key", "/hold_ms/default", Value::Null),
         ("key", "/hold_ms/maximum", json!(10000)),
+        ("pointer_move_relative", "/dx/default", json!(0)),
+        ("pointer_move_relative", "/dy/minimum", json!(-10000)),
+        ("pointer_move_relative", "/dy/maximum", json!(10000)),
         ("type_text", "/submit/default", json!(false)),
         ("type_text", "/via/default", json!("keys")),
         ("type_text", "/paste_keys/default", Value::Null),
@@ -216,6 +222,7 @@ async fn without_noctalia_on_path_there_are_no_shell_tools() {
             "launch",
             "niri_action",
             "pointer_move",
+            "pointer_move_relative",
             "release_desktop",
             "screenshot",
             "scroll",

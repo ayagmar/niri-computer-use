@@ -1444,6 +1444,26 @@ async fn held_keys_are_bounded() {
     assert!(!desk.fixture.path(MARKER).exists());
 }
 
+/// A relative motion must move, and not past 10000 logical pixels each way, and sends
+/// nothing when refused.
+#[tokio::test]
+async fn relative_motions_are_bounded() {
+    let mut desk = Desk::start("act-relative-bounded", "").await;
+    for arguments in [
+        json!({}),
+        json!({"dx": 0, "dy": 0}),
+        json!({"dx": 10_001}),
+        json!({"dx": 1, "dy": -10_001}),
+    ] {
+        let result = desk
+            .server
+            .call("pointer_move_relative", arguments.clone())
+            .await;
+        assert!(mistake(&result).contains("`dx`"), "{arguments}");
+    }
+    assert!(!desk.fixture.path(MARKER).exists());
+}
+
 #[tokio::test]
 async fn a_point_is_a_pixel_or_an_element_ref_of_this_lease() {
     let mut desk = Desk::start("act-element", "").await;
@@ -1676,6 +1696,7 @@ async fn input_tools_refuse_on_a_locked_screen_before_anything_else() {
             "key",
             json!({"keys": ["w"], "hold_ms": 500, "expect": "none"}),
         ),
+        ("pointer_move_relative", json!({"dx": 10})),
         ("type_text", json!({"text": "x", "expect": "none"})),
     ] {
         let refused = desk.server.call(tool, arguments).await;

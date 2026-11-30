@@ -21,7 +21,7 @@ use crate::a11y::model;
 use crate::act::record::Quiet;
 use crate::act::{self, Outcome};
 use crate::audit::{self, Call, Caller};
-use crate::coords::{ImagePx, ImageRect};
+use crate::coords::{ImagePx, ImageRect, LayoutDelta};
 use crate::elements::actions;
 use crate::engine::{Engine, Report, Watch, Zoom};
 use crate::error::{CANCELLED, CallError, ToolError};
@@ -548,6 +548,23 @@ struct PointArgs {
     #[schemars(with = "String", default, skip_serializing_if = "Option::is_none")]
     #[serde(skip_serializing_if = "Option::is_none")]
     element: Option<String>,
+    /// Also return a screenshot once the screen settles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    screenshot: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+struct RelativeArgs {
+    /// Logical pixels right; negative is left.
+    #[serde(default)]
+    #[schemars(range(min = -10000, max = 10000))]
+    dx: i32,
+    /// Down; negative is up.
+    #[serde(default)]
+    #[schemars(range(min = -10000, max = 10000))]
+    dy: i32,
     /// Also return a screenshot once the screen settles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     screenshot: bool,
@@ -1183,6 +1200,45 @@ impl Server {
             watch: None,
         };
         self.point(&context, logged, aim, gesture).await
+    }
+
+    /// Moves the pointer by `dx`, `dy` from where it is, as a mouse does; no screenshot
+    /// needed. An app that locked the pointer, such as a game, reads it as relative motion.
+    /// `observed` is `sent`.
+    #[tool(
+        title = "Move the pointer by a distance",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn pointer_move_relative(
+        &self,
+        Parameters(args): Parameters<RelativeArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let logged = pointed(&args);
+        let delta = LayoutDelta {
+            dx: args.dx,
+            dy: args.dy,
+        };
+        let work = async {
+            let input = self.engine.input(&self.session)?;
+            pointer::nudge(input, delta).await
+        };
+        let asked = Asked {
+            tool: "pointer_move_relative",
+            logged,
+            later: None,
+            report: Report {
+                shoot: args.screenshot,
+                elements: None,
+                quiet: Quiet::Always,
+            },
+        };
+        self.act(&context, asked, work).await
     }
 
     /// Clicks a pixel of a screenshot, or an element: moves there, then presses and
@@ -2678,7 +2734,7 @@ mod tests {
         reason = "the test reports the list's size, which the ceilings and the results are set from"
     )]
     fn the_tool_list_stays_within_its_budget() {
-        for (profile, ceiling) in [("observe", 7_125), ("act", 24_900), ("full", 28_300)] {
+        for (profile, ceiling) in [("observe", 7_125), ("act", 25_700), ("full", 29_100)] {
             let (server, dir) = listing_everything(&format!("budget-{profile}"), profile);
             let tools = server.tool_router.list_all();
             let size = serde_json::to_string(&serde_json::json!({ "tools": tools }))

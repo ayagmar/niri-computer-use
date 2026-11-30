@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-The server offers up to 22 tools. `shell_panel` is listed only when Noctalia is installed, `noctalia` only when Noctalia is installed and [`unrestricted`](../../concepts/configuration/#unrestricted) is on, and `elements`, `activate_element` and `set_element_text` only when the session has an accessibility bus, so a session without Noctalia or an accessibility bus has 17. The [tool profile](../../concepts/configuration/#tools) can list fewer: `observe` lists only the tools that look, and `act` leaves out `niri_action`, `noctalia` and `shell_panel`.
+The server offers up to 23 tools. `shell_panel` is listed only when Noctalia is installed, `noctalia` only when Noctalia is installed and [`unrestricted`](../../concepts/configuration/#unrestricted) is on, and `elements`, `activate_element` and `set_element_text` only when the session has an accessibility bus, so a session without Noctalia or an accessibility bus has 18. The [tool profile](../../concepts/configuration/#tools) can list fewer: `observe` lists only the tools that look, and `act` leaves out `niri_action`, `noctalia` and `shell_panel`.
 
 ## Every tool
 
@@ -27,6 +27,7 @@ The server offers up to 22 tools. `shell_panel` is listed only when Noctalia is 
 | `click` | yes | clicks a pixel or an element | [Acting](../acting/#click) |
 | `drag` | yes | drags from one point to another | [Acting](../acting/#drag) |
 | `scroll` | yes | turns the wheel at a pixel | [Acting](../acting/#scroll) |
+| `pointer_move_relative` | yes | moves the pointer by a distance, as relative motion | [Acting](../acting/#pointer_move_relative) |
 | `key` | yes | presses up to 16 key combinations, optionally holding each down | [Keyboard](../keyboard/#key) |
 | `type_text` | yes | types up to 1000 characters, optionally pressing Enter, or pastes up to 1 MiB through the clipboard and restores it | [Keyboard](../keyboard/#type_text) |
 | `activate_element` | yes | does an accessible element's own action, such as pressing a button | [Elements](../elements/#activate_element) |

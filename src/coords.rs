@@ -68,6 +68,14 @@ pub(crate) struct LayoutPt {
     pub(crate) y: f64,
 }
 
+/// A distance in niri's layout space, in whole logical pixels: how far a relative motion
+/// moves the pointer, right and down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LayoutDelta {
+    pub(crate) dx: i32,
+    pub(crate) dy: i32,
+}
+
 /// A point relative to the output's top-left corner as displayed, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub(crate) struct OutputLocalPt {
