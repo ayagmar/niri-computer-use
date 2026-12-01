@@ -55,10 +55,13 @@ Some web form fields that reformat what you type, such as amounts, phone numbers
 |---|---|
 | `keys` (required) | 1 to 16 combinations, pressed in order. Each is modifiers and one key joined by `+`, such as `ctrl+s`, `ctrl+shift+t`, `alt+F4` or `Return`. The key is an XKB keysym name (`a`, `Return`, `Escape`, `F5`, `slash`, `Page_Down`); the modifiers are `shift`, `ctrl`, `alt`, `altgr` and `super` |
 | `expect` (required) | see above |
+| `hold_ms` | hold each combination down this long, 1 to 10000 ms, and at most 10000 ms for all of them together, such as `{"keys": ["w"], "hold_ms": 2000}` to walk in a game; without it, each key is let go at once |
 | `screenshot` | see Action tools |
 | `element_changes` | default false; with true, [element changes](../elements/#element-changes) for the window focused when the call starts |
 
 For each combination, presses the modifiers, presses and releases the key, then releases the modifiers in reverse order. If focus moves after one, the rest aren't pressed: `observed` is `interrupted` and `pressed` gives the number that were. A move seen only after the last one is `interrupted` too, without `pressed`. A combination that fails ends the call with that error, its `detail` starting with how many were pressed before it, and saying so when the failed one may have gone out too, even if it was the first: `pressed 0 of 1 keys, and more may have gone out; then …`.
+
+With `hold_ms`, each combination's modifiers and key go down, niri acknowledges them, and they stay down for `hold_ms` before they are let go and the next combination goes out. The app sees a held key as it sees one held on a keyboard, so a key it repeats while held, such as an arrow key or a letter in a text field, repeats. While the key is down, the server watches niri's events: if keyboard focus moves or the layout changes, it lets the key go at once, the call is `interrupted`, and `detail` says how long the key was held, as in `the held key was let go after 420 of 2000 ms`. At least every 250 ms it also checks the focused app against the deny list and reads the lock state again; a denied app or a locked screen lets the key go at once and ends the call with `app_denied` or `screen_locked`, whose `detail` counts the held key as pressed, as in `pressed 1 of 1 keys; then …`. A stop or a lost lease ends the call, and lets the key go, as for any key. The call gets `hold_ms` for each combination on top of the time a call that taps gets.
 
 ### `type_text`
 

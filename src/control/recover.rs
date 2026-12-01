@@ -287,7 +287,7 @@ pub(super) async fn send_releases(
         .ok_or("niri has no enabled output")?;
     let display = env.display.path().map_err(|error| error.detail.clone())?;
     let pid = niri::pid(socket).await.map_err(|error| error.detail)?;
-    let mut pointer = Pointer::bind(display, pid, &output.name)
+    let mut pointer = Pointer::bind(display, pid, Some(&output.name))
         .await
         .map_err(|error| error.detail)?;
     for &button in buttons {

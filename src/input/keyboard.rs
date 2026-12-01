@@ -2,6 +2,8 @@
 //! `expect` check, and what a call reports of the keys that went out. The keys go out
 //! through the native keyboard in `native`.
 
+use std::time::Duration;
+
 use serde::Serialize;
 
 use crate::act::{self, Observed, Outcome};
@@ -17,6 +19,8 @@ use super::paste::Aftercare;
 pub(crate) const MAX_KEYS: usize = 16;
 /// `type_text`'s characters per call, counted in Unicode scalar values.
 pub(crate) const MAX_TEXT: usize = 1000;
+/// How long one `key` call may hold its keys down, all of them together.
+pub(crate) const MAX_HOLD: Duration = Duration::from_secs(10);
 /// How a `focus_mismatch` refusal ends when niri reports no window focused.
 pub(crate) const NO_FOCUS: &str = "no window has keyboard focus";
 
@@ -40,8 +44,11 @@ pub(crate) enum Focus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Typing {
     /// Combinations such as `ctrl+shift+t`, pressed in order: modifiers, then one key's
-    /// keysym name.
-    Keys(Vec<String>),
+    /// keysym name. With `hold`, each is held down that long before it is let go.
+    Keys {
+        combos: Vec<String>,
+        hold: Option<Duration>,
+    },
     /// Text, then `Return` once all of it went out when `submit` is set.
     Text { text: String, submit: bool },
 }
@@ -60,24 +67,38 @@ const MODIFIERS: [(&str, &str); 8] = [
 ];
 
 impl Typing {
+    /// Combinations pressed and let go at once.
+    pub(crate) const fn keys(combos: Vec<String>) -> Self {
+        Self::Keys { combos, hold: None }
+    }
+
     pub(crate) const fn tool(&self) -> &'static str {
         match self {
-            Self::Keys(_) => "key",
+            Self::Keys { .. } => "key",
             Self::Text { .. } => "type_text",
         }
     }
 
+    /// How long each key is held down, if it is held at all.
+    pub(crate) const fn hold(&self) -> Option<Duration> {
+        match self {
+            Self::Keys { hold, .. } => *hold,
+            Self::Text { .. } => None,
+        }
+    }
+
     /// Refuses what can't be typed whole before anything is: an empty text or key list,
-    /// text over `MAX_TEXT`, more than `MAX_KEYS` keys, or a combination that doesn't parse.
+    /// text over `MAX_TEXT`, more than `MAX_KEYS` keys, a combination that doesn't parse,
+    /// or keys held longer than `MAX_HOLD` in all.
     fn check(&self) -> Result<(), CallError> {
         match self {
-            Self::Keys(keys) => check_keys(keys),
+            Self::Keys { combos, hold } => check_keys(combos, *hold),
             Self::Text { text, .. } => check_text(text),
         }
     }
 }
 
-fn check_keys(keys: &[String]) -> Result<(), CallError> {
+fn check_keys(keys: &[String], hold: Option<Duration>) -> Result<(), CallError> {
     if keys.is_empty() || keys.len() > MAX_KEYS {
         return Err(CallError::InvalidArguments(format!(
             "`keys` takes 1 to {MAX_KEYS} combinations, not {}",
@@ -86,6 +107,17 @@ fn check_keys(keys: &[String]) -> Result<(), CallError> {
     }
     for combo in keys {
         parse_combo(combo).map_err(CallError::InvalidArguments)?;
+    }
+    let Some(hold) = hold else {
+        return Ok(());
+    };
+    let total = hold.saturating_mul(u32::try_from(keys.len()).unwrap_or(u32::MAX));
+    if hold.is_zero() || total > MAX_HOLD {
+        return Err(CallError::InvalidArguments(format!(
+            "`hold_ms` times the number of combinations must be 1 to {} ms, not {} ms; nothing was pressed",
+            MAX_HOLD.as_millis(),
+            total.as_millis()
+        )));
     }
     Ok(())
 }
@@ -154,7 +186,9 @@ impl Sent {
     /// What went out, as the detail of a failure partway says it.
     fn describe(self, typing: &Typing) -> String {
         let (counted, total) = match typing {
-            Typing::Keys(keys) => (format!("pressed {} of {} keys", self.keys, keys.len()), 0),
+            Typing::Keys { combos, .. } => {
+                (format!("pressed {} of {} keys", self.keys, combos.len()), 0)
+            }
             Typing::Text { text, .. } => {
                 let total = text.chars().count();
                 (format!("typed {} of {total} characters", self.chars), total)
@@ -279,7 +313,9 @@ pub(super) fn ended(outcome: Outcome, focus: Focus, typing: &Typing, sent: Sent)
         (_, detail) => detail,
     };
     let (typed, pressed, submitted) = match typing {
-        Typing::Keys(keys) => (None, (sent.keys < keys.len()).then_some(sent.keys), None),
+        Typing::Keys { combos, .. } => {
+            (None, (sent.keys < combos.len()).then_some(sent.keys), None)
+        }
         Typing::Text { text, submit } => {
             let total = text.chars().count();
             let submitted = submit.then_some(sent.keys == 1);
@@ -324,7 +360,7 @@ mod tests {
     }
 
     fn keys(keys: &[&str]) -> Typing {
-        Typing::Keys(keys.iter().map(|&key| key.to_owned()).collect())
+        Typing::keys(keys.iter().map(|&key| key.to_owned()).collect())
     }
 
     #[test]
@@ -356,6 +392,27 @@ mod tests {
         assert!(keys(&[]).check().is_err());
         assert!(keys(&["a"; MAX_KEYS]).check().is_ok());
         assert!(keys(&["a"; MAX_KEYS + 1]).check().is_err());
+    }
+
+    /// A call holds its keys down for at most `MAX_HOLD` in all, so it can't keep a key
+    /// down past the time an agent waits for it.
+    #[test]
+    fn keys_are_held_at_most_ten_seconds_in_all() {
+        let held = |count: usize, ms: u64| Typing::Keys {
+            combos: vec!["w".to_owned(); count],
+            hold: Some(Duration::from_millis(ms)),
+        };
+        assert!(held(1, 10_000).check().is_ok());
+        assert!(held(4, 2_500).check().is_ok());
+        for (count, ms) in [(1, 10_001), (4, 2_501), (16, 1_000), (1, 0)] {
+            assert!(
+                matches!(
+                    held(count, ms).check(),
+                    Err(CallError::InvalidArguments(message)) if message.contains("`hold_ms`")
+                ),
+                "{count} × {ms} ms"
+            );
+        }
     }
 
     #[test]

@@ -456,7 +456,7 @@ t.group("describe", function()
   -- The bug: a caption spelling out the letters an agent typed with `key`, or showing a
   -- translation key for a tool the captions forgot.
   t.test("the overlay's captions name acting tools and keys that type nothing, never typed letters", function()
-    for _, tool in { "click", "pointer_move", "drag", "scroll", "type_text", "paste", "key", "focus", "focus_window",
+    for _, tool in { "click", "pointer_move", "pointer_move_relative", "drag", "scroll", "type_text", "paste", "key", "focus", "focus_window",
       "focus_workspace", "launch", "close_window", "niri_action", "shell_panel", "noctalia", "activate_element",
       "set_element_text" } do
       local caption = describe.doing(tool, {}, nil, tr)

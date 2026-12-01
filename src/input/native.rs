@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::keyboard::{Expect, Sent, Typing, check_expect, ended, partly, typed_so_far};
+use super::keyboard::{Expect, Focus, Sent, Typing, check_expect, ended, partly, typed_so_far};
 use super::keymap::{Key, Plan, plan};
 use super::paste::Aftercare;
 use super::{Input, focused_app_id};
 use crate::act::{self, Observed, Outcome};
 use crate::control::cleanup;
-use crate::control::desk::Desk;
+use crate::control::desk::{Desk, LAST_GATE};
 use crate::control::marker::{self, Marker, Native, Written};
 use crate::error::{CallError, ErrorName, ToolError};
 use crate::niri::{
@@ -59,10 +59,11 @@ async fn type_seen(
     let mut device = Device::new(keyboard, input, &typing, plan.keys(), group).await?;
     let call = Call {
         typing: &typing,
-        budget: Budget::start(plan.keys().count()),
+        budget: Budget::start(plan.keys().count(), typing.hold()),
         marks: aftercare.is_none(),
         before,
         group,
+        focus,
     };
     let decisive = decisive(&typing, plan.keys().count());
     let mut sent = Sent::default();
@@ -95,20 +96,25 @@ async fn type_seen(
             return Ok(ended(outcome, focus, &typing, sent));
         }
         // Sent to niri before it failed or ran out of time, the key may still have gone out.
-        call.budget
-            .bound(device.stroke(key))
+        let stroke = Stroke::of(key, sent);
+        let held = call
+            .budget
+            .bound(strike(input, &mut waiter, &mut device, stroke, &call))
             .await
             .map_err(|error| partly(error, &typing, sent.underway()))?;
-        sent.add_key(key.character);
+        sent = stroke.after;
+        // A refusal during a hold came once the key was let go and niri acknowledged that.
+        let cut = held.map_err(|error| partly(error, &typing, sent))?;
         // Counts only once `may_press` told the desk the key was going out.
         let answered = typed_so_far(waiter.view(), focus, &typing, sent);
         input.niri.desk.answered(answered);
-        if device.revision()? != revision {
+        let remapped = device.revision()? != revision;
+        if let Some(outcome) = cut.or_else(|| remapped.then(|| keymap_changed(waiter.view()))) {
             device
                 .finish(waiter.view().keyboard_group())
                 .await
                 .map_err(|error| partly(error, &typing, sent))?;
-            return Ok(ended(keymap_changed(waiter.view()), focus, &typing, sent));
+            return Ok(ended(outcome, focus, &typing, sent));
         }
     }
     device
@@ -126,7 +132,7 @@ async fn type_seen(
 /// back is seen as far as the stream has reported it.
 async fn settled(socket: &Socket, waiter: &mut Waiter, before: Option<u64>, group: u32) -> Outcome {
     let focused = niri::focused_window(socket).await;
-    if let Some(outcome) = interrupted(waiter, before, group).await {
+    if let Some(outcome) = interrupted(waiter, before, group, Duration::ZERO).await {
         return outcome;
     }
     match focused {
@@ -151,7 +157,7 @@ async fn settled(socket: &Socket, waiter: &mut Waiter, before: Option<u64>, grou
 /// niri itself is asked which window has focus.
 const fn decisive(typing: &Typing, keys: usize) -> Option<usize> {
     match typing {
-        Typing::Text { submit: true, .. } | Typing::Keys(_) => keys.checked_sub(1),
+        Typing::Text { submit: true, .. } | Typing::Keys { .. } => keys.checked_sub(1),
         Typing::Text { .. } => None,
     }
 }
@@ -187,7 +193,7 @@ async fn left_before(
     group: u32,
     decisive: bool,
 ) -> Result<Option<Outcome>, ToolError> {
-    if let Some(outcome) = interrupted(waiter, before, group).await {
+    if let Some(outcome) = interrupted(waiter, before, group, Duration::ZERO).await {
         return Ok(Some(outcome));
     }
     if !decisive {
@@ -197,7 +203,7 @@ async fn left_before(
     if focused != before {
         return Ok(Some(moved(focused, waiter.view())));
     }
-    Ok(interrupted(waiter, before, group).await)
+    Ok(interrupted(waiter, before, group, Duration::ZERO).await)
 }
 
 /// After a paste's keeper admitted its key, which can take up to `ADMIT`, the decisive
@@ -273,6 +279,23 @@ struct Call<'a> {
     before: Option<u64>,
     /// The layout the keys were planned in.
     group: u32,
+    /// What the `expect` check found.
+    focus: Focus,
+}
+
+/// A key, and how much of the call went out once it did.
+#[derive(Clone, Copy)]
+struct Stroke {
+    key: Key,
+    after: Sent,
+}
+
+impl Stroke {
+    /// `key`, going out after `sent`.
+    const fn of(key: Key, mut sent: Sent) -> Self {
+        sent.add_key(key.character);
+        Self { key, after: sent }
+    }
 }
 
 /// Whether the next key may go out: the stop flag isn't set, the focused app in `view` isn't
@@ -316,9 +339,92 @@ async fn may_press(
     unlocked.map_err(|error| partly(error, call.typing, sent))
 }
 
-async fn interrupted(waiter: &mut Waiter, before: Option<u64>, group: u32) -> Option<Outcome> {
+/// How a hold ended, once its key was let go and niri acknowledged that: after the whole
+/// hold (`None`), cut short by the outcome in `Some`, or refused by a denied app or a
+/// locked screen.
+type HoldEnd = Result<Option<Outcome>, ToolError>;
+
+/// Sends `stroke`'s key: pressed and let go at once, or, when the call holds its keys,
+/// pressed, held down for the hold (`hold_down`), and let go whatever ended the hold. Once
+/// niri acknowledged a held key's press, the desk has it as sent, so a stop or a moved lease
+/// during the hold counts it. Returns how the hold ended; an error is the stroke's own, after
+/// which the key may or may not have gone out.
+async fn strike(
+    input: Input<'_>,
+    waiter: &mut Waiter,
+    device: &mut Device,
+    stroke: Stroke,
+    call: &Call<'_>,
+) -> Result<HoldEnd, ToolError> {
+    let Some(hold) = call.typing.hold() else {
+        return device.stroke(stroke.key).await.map(|()| Ok(None));
+    };
+    device.press(stroke.key)?;
+    device.sync().await?;
+    let pressed = typed_so_far(waiter.view(), call.focus, call.typing, stroke.after);
+    input.niri.desk.answered(pressed);
+    let ended = hold_down(input, waiter, call, hold).await;
+    device.lift(stroke.key)?;
+    device.sync().await?;
+    Ok(ended)
+}
+
+/// Waits out `hold` with a key down, applying niri's events as they come: focus or the
+/// layout moving (`interrupted`) ends it early with that outcome. At least every
+/// `LAST_GATE`, the focused app is checked against the deny list and the lock state read
+/// again when its last read has aged, and a denied app or a locked screen ends it with
+/// that error. A stop or a lost lease cancels the call, whose device lets the key go as it
+/// drops.
+async fn hold_down(
+    input: Input<'_>,
+    waiter: &mut Waiter,
+    call: &Call<'_>,
+    hold: Duration,
+) -> Result<Option<Outcome>, ToolError> {
+    let began = Instant::now();
+    loop {
+        let left = hold.saturating_sub(began.elapsed());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        let slice = left.min(LAST_GATE);
+        if let Some(outcome) = interrupted(waiter, call.before, call.group, slice).await {
+            return Ok(Some(let_go_early(outcome, began.elapsed(), hold)));
+        }
+        if let Some(refused) = policy::refuse_input(input.policy, focused_app_id(waiter.view())) {
+            return Err(refused);
+        }
+        act::fresh_lock(input.niri).await?;
+    }
+}
+
+/// `outcome`, saying the key it cut short was let go `after` that long of its `hold`.
+fn let_go_early(outcome: Outcome, after: Duration, hold: Duration) -> Outcome {
+    let early = format!(
+        "the held key was let go after {} of {} ms",
+        after.as_millis(),
+        hold.as_millis()
+    );
+    let detail = match &outcome.detail {
+        Some(detail) => format!("{detail}; {early}"),
+        None => early,
+    };
+    Outcome {
+        detail: Some(detail),
+        ..outcome
+    }
+}
+
+/// `interrupted` once focus left `before` or the layout left `group`, waiting up to `limit`
+/// for niri's events to say so.
+async fn interrupted(
+    waiter: &mut Waiter,
+    before: Option<u64>,
+    group: u32,
+    limit: Duration,
+) -> Option<Outcome> {
     match waiter
-        .until(Duration::ZERO, |view| {
+        .until(limit, |view| {
             (view.focused_window() != before || view.keyboard_group() != Some(group)).then_some(())
         })
         .await
@@ -354,8 +460,10 @@ const PER_KEY: Duration = Duration::from_millis(50);
 /// The least time a call gets, so a short one isn't cut off by a single slow frame.
 const MIN_TIME: Duration = Duration::from_secs(3);
 
-/// The keys' time: `PER_KEY` for each key, and at least `MIN_TIME`, from
-/// before the first key until niri has acknowledged the last. Each round trip has its own
+/// The keys' time: `PER_KEY` for each key, and at least `MIN_TIME`, then the call's hold for
+/// each key on top, so a held key leaves a tapping call's time for the checks and round
+/// trips around it. It runs from before the first key until niri has acknowledged the
+/// last. Each round trip has its own
 /// deadline, but a niri that answers every one late could otherwise stretch a call
 /// without end. Binding and planning before have their round trips' deadlines, and the
 /// release after runs within the cleanup's. A call out of time stops, before its next key
@@ -366,9 +474,13 @@ struct Budget {
 }
 
 impl Budget {
-    fn start(keys: usize) -> Self {
+    fn start(keys: usize, hold: Option<Duration>) -> Self {
         let keys = u32::try_from(keys).unwrap_or(u32::MAX);
-        let length = PER_KEY.saturating_mul(keys).max(MIN_TIME);
+        let holds = hold.unwrap_or_default().saturating_mul(keys);
+        let length = PER_KEY
+            .saturating_mul(keys)
+            .max(MIN_TIME)
+            .saturating_add(holds);
         Self {
             length,
             ends: Instant::now() + length,
@@ -384,10 +496,10 @@ impl Budget {
     }
 
     /// Runs a key's `stroke` until the time is up.
-    async fn bound(
+    async fn bound<T>(
         &self,
-        stroke: impl Future<Output = Result<(), ToolError>>,
-    ) -> Result<(), ToolError> {
+        stroke: impl Future<Output = Result<T, ToolError>>,
+    ) -> Result<T, ToolError> {
         tokio::time::timeout_at(self.ends, stroke)
             .await
             .unwrap_or_else(|_| Err(self.over(": niri hadn't acknowledged the key last sent")))
@@ -485,13 +597,29 @@ impl Device {
     /// in the active layout, so a key found in another layout leaves the client in the one
     /// niri has active.
     async fn stroke(&mut self, key: Key) -> Result<(), ToolError> {
-        let active = self.group;
+        self.press(key)?;
+        self.lift(key)?;
+        self.sync().await
+    }
+
+    /// Presses `key` with its modifiers in its layout.
+    fn press(&mut self, key: Key) -> Result<(), ToolError> {
         let keyboard = self.keyboard()?;
         keyboard.modifiers(key.modifiers, key.group)?;
-        keyboard.key(key.code.0, true)?;
+        keyboard.key(key.code.0, true)
+    }
+
+    /// Lets `key` go, then sends zero modifiers in the active layout.
+    fn lift(&mut self, key: Key) -> Result<(), ToolError> {
+        let active = self.group;
+        let keyboard = self.keyboard()?;
         keyboard.key(key.code.0, false)?;
-        keyboard.modifiers(0, active)?;
-        keyboard.sync().await
+        keyboard.modifiers(0, active)
+    }
+
+    /// Waits until niri has handled everything sent so far.
+    async fn sync(&mut self) -> Result<(), ToolError> {
+        self.keyboard()?.sync().await
     }
 
     /// Releases everything and puts the latest compositor keymap back in the layout niri
@@ -814,6 +942,56 @@ mod tests {
         type_with(niri, dir, typing, waiter, PLAIN).await
     }
 
+    /// What a test's call runs against besides the fake: its environment with Noctalia's
+    /// status served, runtime directory, niri connections, desk and policy.
+    struct Rig {
+        env: crate::Env,
+        runtime: RuntimeDir,
+        socket: Socket,
+        events: niri::events::EventStream,
+        desk: Desk,
+        policy: Loaded,
+    }
+
+    impl Rig {
+        fn new(niri: &Compositor, dir: &Path, policy: Loaded, locked_from: Option<usize>) -> Self {
+            let env = crate::Env {
+                wayland_display: Some("fake-noctalia".into()),
+                ..niri.env(dir)
+            };
+            noctalia_status(&env, locked_from);
+            let runtime = RuntimeDir::of(&env).unwrap();
+            runtime.create().unwrap();
+            Self {
+                runtime,
+                socket: niri.niri_socket(),
+                events: niri.events(),
+                desk: Desk::start(&env),
+                policy,
+                env,
+            }
+        }
+
+        fn input(&self) -> Input<'_> {
+            Input {
+                niri: Niri {
+                    socket: &self.socket,
+                    events: Ok(&self.events),
+                    desk: &self.desk,
+                    locks: LockSources {
+                        env: &self.env,
+                        noctalia: true,
+                    },
+                    live: &crate::test_support::NO_LIVE,
+                },
+                display: &self.env.display,
+                runtime: &self.runtime,
+                policy: &self.policy,
+                a11y: None,
+            }
+        }
+    }
+
     /// `type_through` with `setup`'s policy, lock state and paste keeper.
     async fn type_with(
         niri: &Compositor,
@@ -822,32 +1000,8 @@ mod tests {
         waiter: Option<Waiter>,
         mut setup: Setup,
     ) -> Result<Outcome, CallError> {
-        let env = crate::Env {
-            wayland_display: Some("fake-noctalia".into()),
-            ..niri.env(dir)
-        };
-        noctalia_status(&env, setup.locked_from);
-        let runtime = RuntimeDir::of(&env).unwrap();
-        runtime.create().unwrap();
-        let socket = niri.niri_socket();
-        let events = niri.events();
-        let desk = Desk::start(&env);
-        let input = Input {
-            niri: Niri {
-                socket: &socket,
-                events: Ok(&events),
-                desk: &desk,
-                locks: LockSources {
-                    env: &env,
-                    noctalia: true,
-                },
-                live: &crate::test_support::NO_LIVE,
-            },
-            display: &env.display,
-            runtime: &runtime,
-            policy: &setup.policy,
-            a11y: None,
-        };
+        let rig = Rig::new(niri, dir, setup.policy, setup.locked_from);
+        let input = rig.input();
         let expect = Expect::App(APP_ID.to_owned());
         match waiter {
             Some(waiter) => type_seen(input, waiter, typing, expect, &mut setup.aftercare).await,
@@ -1000,7 +1154,7 @@ mod tests {
         let dir = fresh_dir("native-quiet-key");
         let niri = Compositor::start(&dir, BASE);
         niri.focus_quietly(Some(2));
-        let typing = Typing::Keys(vec!["Return".to_owned()]);
+        let typing = Typing::keys(vec!["Return".to_owned()]);
         let outcome = type_through(&niri, &dir, typing, None).await.unwrap();
         assert_eq!(niri.seen().keys, []);
         assert_eq!(
@@ -1024,7 +1178,7 @@ mod tests {
         niri.on_focus_request(move || {
             updates.send(Update::Event(1, Box::new(moved))).ok();
         });
-        let typing = Typing::Keys(vec!["Return".to_owned()]);
+        let typing = Typing::keys(vec!["Return".to_owned()]);
         let outcome = type_through(&niri, &dir, typing, Some(waiter))
             .await
             .unwrap();
@@ -1041,8 +1195,8 @@ mod tests {
     async fn a_slow_focus_answer_before_the_last_key_doesnt_leave_the_lock_read_stale() {
         let dir = fresh_dir("native-slow-focus-answer");
         let niri = Compositor::start(&dir, BASE);
-        niri.answer_focus_late(crate::control::desk::LAST_GATE + Duration::from_millis(50));
-        let typing = Typing::Keys(vec!["Return".to_owned()]);
+        niri.answer_focus_late(LAST_GATE + Duration::from_millis(50));
+        let typing = Typing::keys(vec!["Return".to_owned()]);
         let outcome = type_through(&niri, &dir, typing, None).await.unwrap();
         assert_eq!(outcome.observed, Observed::Sent);
         assert_eq!(niri.seen().keys, [(RETURN, true), (RETURN, false)]);
@@ -1115,7 +1269,7 @@ mod tests {
     }
 
     fn three_keys() -> Typing {
-        Typing::Keys(vec!["z".to_owned(), "a".to_owned(), "z".to_owned()])
+        Typing::keys(vec!["z".to_owned(), "a".to_owned(), "z".to_owned()])
     }
 
     /// `key` presses its combinations in order.
@@ -1303,7 +1457,7 @@ mod tests {
         let dir = fresh_dir("native-other-layout");
         let niri = Compositor::start(&dir, BASE);
         niri.switch(1).await;
-        let keys = Typing::Keys(vec!["ctrl+a".to_owned()]);
+        let keys = Typing::keys(vec!["ctrl+a".to_owned()]);
         let outcome = type_through(&niri, &dir, keys, None).await.unwrap();
         assert_eq!(outcome.observed, Observed::Sent);
         marker_cleared(&niri, &dir).await;
@@ -1416,6 +1570,7 @@ mod tests {
             marks: true,
             before: None,
             group: 0,
+            focus: Focus::Unchecked,
         };
         let mut sent = Sent::default();
         sent.add_key(true);
@@ -1456,12 +1611,14 @@ mod tests {
         assert!(!error.detail.contains("try once more"), "{}", error.detail);
     }
 
-    /// A call gets 50 ms a key, here 7.5 s, and a short one 3 s; past them, the
-    /// next key is refused with `deadline_exceeded`.
+    /// A call gets 50 ms a key, here 7.5 s, and a short one 3 s; held keys get their holds
+    /// on top, here 11 s for two keys held 4 s each. Past them, the next key is refused with
+    /// `deadline_exceeded`.
     #[tokio::test(start_paused = true)]
     async fn a_call_gets_its_keys_time_and_at_least_three_seconds() {
-        let budget = Budget::start(150);
-        let short = Budget::start(2);
+        let budget = Budget::start(150, None);
+        let short = Budget::start(2, None);
+        let held = Budget::start(2, Some(Duration::from_secs(4)));
         tokio::time::advance(Duration::from_millis(2900)).await;
         short.check().unwrap();
         tokio::time::advance(Duration::from_millis(4500)).await;
@@ -1470,6 +1627,192 @@ mod tests {
         tokio::time::advance(Duration::from_millis(100)).await;
         let error = budget.check().unwrap_err();
         assert_eq!(error.name, ErrorName::DeadlineExceeded);
+        held.check().unwrap();
+        tokio::time::advance(Duration::from_millis(3400)).await;
+        held.check().unwrap();
+        tokio::time::advance(Duration::from_millis(100)).await;
+        held.check().unwrap_err();
+    }
+
+    /// `key ["z"]` held for `ms`.
+    fn held_z(ms: u64) -> Typing {
+        Typing::Keys {
+            combos: vec!["z".to_owned()],
+            hold: Some(Duration::from_millis(ms)),
+        }
+    }
+
+    /// Waits until the fake sees a key down.
+    async fn until_held(niri: &Compositor) {
+        while niri.seen().held_keys().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// How long the fake saw a key down, from when it first did until none is.
+    async fn held_for(niri: &Compositor) -> Duration {
+        until_held(niri).await;
+        let down = Instant::now();
+        while !niri.seen().held_keys().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        down.elapsed()
+    }
+
+    /// A held key goes down once, stays down for its hold, then goes up, with the
+    /// modifiers back to none and the marker cleared.
+    #[tokio::test]
+    async fn a_held_key_stays_down_for_its_hold_then_goes_up() {
+        let dir = fresh_dir("native-held");
+        let niri = Compositor::start(&dir, BASE);
+        let watched = tokio::time::timeout(Duration::from_secs(10), held_for(&niri));
+        let (outcome, held) = tokio::join!(type_through(&niri, &dir, held_z(400), None), watched);
+        assert_eq!(outcome.unwrap().observed, Observed::Sent);
+        let held = held.unwrap();
+        assert!(held >= Duration::from_millis(350), "{held:?}");
+        let seen = niri.seen();
+        assert_eq!(seen.keys, [(Z, true), (Z, false)]);
+        assert_eq!(seen.last_modifiers(), Some((0, 0)));
+        marker_cleared(&niri, &dir).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Focus moving while a key is held lets it go at once, rather than at the end of its
+    /// hold, and the call is `interrupted`, saying how long it was held.
+    #[tokio::test]
+    async fn focus_moving_while_a_key_is_held_lets_it_go_at_once() {
+        let dir = fresh_dir("native-held-moved");
+        let niri = Compositor::start(&dir, BASE);
+        let view = events::view_of(initial_events(0));
+        let (waiter, updates) = events::waiter(view, 0);
+        let move_focus = async {
+            until_held(&niri).await;
+            let moved = Event::WindowFocusChanged { id: Some(2) };
+            updates.send(Update::Event(1, Box::new(moved))).ok();
+        };
+        let began = Instant::now();
+        let typed = type_through(&niri, &dir, held_z(5000), Some(waiter));
+        let (outcome, ()) = tokio::join!(typed, move_focus);
+        let outcome = outcome.unwrap();
+        assert!(began.elapsed() < Duration::from_secs(4));
+        assert_eq!(outcome.observed, Observed::Interrupted);
+        let detail = outcome.detail.unwrap_or_default();
+        assert!(
+            detail.starts_with("pressed 1 of 1 keys; focus left the window"),
+            "{detail}"
+        );
+        assert!(detail.contains("the held key was let go after"), "{detail}");
+        assert_eq!(niri.seen().keys, [(Z, true), (Z, false)]);
+        marker_cleared(&niri, &dir).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The screen locking while a key is held lets it go at once, and the call fails with
+    /// `screen_locked`, counting the key, which went down and came back up, as pressed.
+    #[tokio::test]
+    async fn a_screen_locked_while_a_key_is_held_lets_it_go() {
+        let dir = fresh_dir("native-held-locked");
+        let niri = Compositor::start(&dir, BASE);
+        let setup = Setup {
+            policy: Loaded::Missing,
+            locked_from: Some(2),
+            aftercare: None,
+        };
+        let began = Instant::now();
+        let Err(CallError::Tool(error)) = type_with(&niri, &dir, held_z(5000), None, setup).await
+        else {
+            panic!("the held key wasn't let go for the lock");
+        };
+        assert!(began.elapsed() < Duration::from_secs(4));
+        assert_eq!(error.name, ErrorName::ScreenLocked);
+        assert!(error.may_have_sent);
+        assert!(
+            error.detail.starts_with("pressed 1 of 1 keys; then "),
+            "{}",
+            error.detail
+        );
+        assert_eq!(niri.seen().keys, [(Z, true), (Z, false)]);
+        marker_cleared(&niri, &dir).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The focused window's app becoming denied while a key is held lets it go at once,
+    /// and the call fails with `app_denied`, counting the key as pressed.
+    #[tokio::test]
+    async fn a_window_whose_app_becomes_denied_while_a_key_is_held_lets_it_go() {
+        let dir = fresh_dir("native-held-denied");
+        let niri = Compositor::start(&dir, BASE);
+        let view = events::view_of(initial_events(0));
+        let mut window = view.windows()[&1].clone();
+        let (waiter, updates) = events::waiter(view, 0);
+        window.app_id = Some("b".to_owned());
+        let deny = async {
+            until_held(&niri).await;
+            let denied = Event::WindowOpenedOrChanged { window };
+            updates.send(Update::Event(1, Box::new(denied))).ok();
+        };
+        let setup = Setup {
+            policy: Loaded::Valid(policy::parse("deny_input_app_ids = [\"b\"]\n", false).unwrap()),
+            ..PLAIN
+        };
+        let began = Instant::now();
+        let typed = type_with(&niri, &dir, held_z(5000), Some(waiter), setup);
+        let (typed, ()) = tokio::join!(typed, deny);
+        let Err(CallError::Tool(error)) = typed else {
+            panic!("the held key wasn't let go for the denied app");
+        };
+        assert!(began.elapsed() < Duration::from_secs(4));
+        assert_eq!(error.name, ErrorName::AppDenied);
+        assert!(error.may_have_sent);
+        assert!(
+            error.detail.starts_with("pressed 1 of 1 keys; then "),
+            "{}",
+            error.detail
+        );
+        assert_eq!(niri.seen().keys, [(Z, true), (Z, false)]);
+        marker_cleared(&niri, &dir).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A stop while a key is held ends the call `uncertain` with the held key counted as
+    /// pressed, since niri acknowledged its press before the hold began.
+    #[tokio::test]
+    async fn a_stop_while_a_key_is_held_counts_it_as_pressed() {
+        let dir = fresh_dir("native-held-stopped");
+        let niri = Compositor::start(&dir, BASE);
+        let rig = Rig::new(&niri, &dir, Loaded::Missing, None);
+        let me = crate::test_support::session(1);
+        let free = std::future::ready(None);
+        rig.desk
+            .acquire(&me, "me/1", free, std::future::ready(None))
+            .await
+            .unwrap();
+        let mut aftercare = None;
+        let expect = Expect::App(APP_ID.to_owned());
+        let work = type_input(rig.input(), held_z(5000), expect, &mut aftercare);
+        let refusal = async {
+            rig.desk.lock_read(Instant::now());
+            None
+        };
+        let finish = |worked| std::future::ready(Outcome::concluded(worked));
+        let stop = async {
+            until_held(&niri).await;
+            rig.runtime.stop().unwrap();
+        };
+        let (acted, ()) = tokio::join!(rig.desk.act(&me, refusal, work, finish), stop);
+        let outcome = acted.unwrap();
+        assert_eq!(
+            outcome.observed,
+            Observed::Uncertain,
+            "{:?}",
+            outcome.detail
+        );
+        assert_eq!(outcome.accepted, Some(true), "{:?}", outcome.detail);
+        assert_eq!(outcome.pressed, None);
+        // A cancelled call releases its key as its device drops, before the marker goes.
+        marker_cleared(&niri, &dir).await;
+        assert_eq!(niri.seen().keys, [(Z, true), (Z, false)]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn device() -> Device {
@@ -1585,7 +1928,7 @@ mod tests {
             ..setup
         };
         // The fixture's layouts have no `v`; any combination stands in for the paste key.
-        let paste = Typing::Keys(vec!["ctrl+a".to_owned()]);
+        let paste = Typing::keys(vec!["ctrl+a".to_owned()]);
         let (typed, ()) = tokio::join!(
             type_with(&niri, &dir, paste, Some(waiter), setup),
             admitting
@@ -1685,7 +2028,7 @@ mod tests {
             ..PLAIN
         };
         let (typed, report, keys) = pasted_while_admitting("paste-admit-aged", setup, |niri, _| {
-            niri.answer_focus_late(crate::control::desk::LAST_GATE + Duration::from_millis(50));
+            niri.answer_focus_late(LAST_GATE + Duration::from_millis(50));
         })
         .await;
         assert_eq!(keys, []);

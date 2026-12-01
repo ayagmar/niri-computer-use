@@ -2370,3 +2370,31 @@ Dependabot's five open updates (#67, #68, #76, #79, #80) in one change, checked 
 | `cachix/install-nix-action` | v32.1.0 | 2026-11-23 | `382a9ed9481c7c1f94f68b72ef105b3417c73877` |
 
 v32.1.0 is the newest release at least 7 days old. Its commit is the one its tag names (`git ls-remote`; the tag isn't annotated). v32 drops `x86_64-darwin`, which CI doesn't use.
+
+## 2026-11-30: holding keys
+
+- `key` takes `hold_ms`: each combination goes down, niri acknowledges it, and it stays down that long before it is let go. Separate key-down and key-up calls were the alternative. They would leave a key down between calls, for as long as the agent takes to think, with the input-dirty marker set, and the marker refuses every action until it is gone, so the agent couldn't act while holding anything without the marker changing meaning. A client repeats a held key on its own, so an `a` left down across a turn types a line of them. A stop, a lost lease or the agent forgetting the key-up would each need a new way to let it go. Inside one call, the hold is one more wait in a call that already writes the marker first, lets go when the desk cancels it, and is watched by the crash guardian.
+- The holds of one call add up to at most 10 seconds (`keyboard::MAX_HOLD`), so a call can't keep a key down past the time an agent waits for a tool. 10 seconds covers walking or holding an arrow key; longer holds take several calls. `hold_ms` applies to every combination of the call, rather than one per combination, which keeps the schema to one field.
+- While a key is held, focus or the layout moving lets it go at once, as it stops the next key of a call that taps. The deny list and the lock state are checked every 250 ms, the age at which a lock read goes stale, since the hold sends nothing to gate: the check is what notices a screen locked mid-hold. Focus moving already ends the hold, so the deny list's check catches the focused window's own `app_id` changing to a denied one. The stop flag isn't read in the loop: the desk's stop watcher cancels the call, which lets the key go as the device drops. The desk is told the key went out once niri acknowledged its press, before the hold, so a stop or a moved lease during the hold reports it as pressed.
+- Two keys can't be held together, other than modifiers with one key, since a combination has one key. Walking diagonally in a game needs that; no use beyond games has been seen.
+- No dependency was added.
+
+## 2026-11-30: tool list ceilings for `hold_ms`
+
+- `key`'s new field adds 181 bytes to `act` and `full`: `tools/list` measures 7,111 bytes for `observe`, 24,781 for `act` and 28,179 for `full`, against 7,111, 24,600 and 27,998 before. The `act` list was at its ceiling.
+- The new text was cut first, to one sentence for `hold_ms`. The other descriptions were trimmed on 2026-10-13, and what is left was kept because eval runs tied it to agent behaviour.
+- So the ceilings go up, to 24,900 for `act` and 28,300 for `full`, about 100 bytes above the new sizes, as the last ones were set. `observe` doesn't list `key` and stays at 7,125.
+
+## 2026-11-30: relative pointer motion
+
+- `pointer_move_relative` moves the pointer by `dx`, `dy` through `zwlr_virtual_pointer_v1.motion`. niri v26.04 sends `zwp_relative_pointer_v1` motion only from relative motion (`on_pointer_motion`), never from `motion_absolute`, and with a locked pointer it sends the app nothing else, so `pointer_move` can't turn a game's camera. It is a tool of its own rather than `dx`, `dy` on `pointer_move`, whose `screenshot_ref` would then be optional for some forms and required for others.
+- The distance is in whole logical pixels, the layout's units, which niri adds to the pointer's place unaccelerated. A screenshot's pixels would need a ref only to scale the distance, and for a locked pointer, the case the tool is for, there is no place on the screenshot to measure from. Each way is at most 10000, past any output. One call sends one motion: an app reads it as one movement of that size, and smoothing it over steps would add a timing parameter no use has needed yet.
+- It binds the virtual pointer to no output, since a relative motion maps through none, so it needs no `policy::pointer_output` check. It presses nothing and writes no marker. It asks the deny list about the focused app, as the other pointer tools do; where the pointer ends up isn't known.
+- No dependency was added.
+
+## 2026-11-30: tool list ceilings for `pointer_move_relative`
+
+- The new tool adds 826 bytes to `act` and `full`: `tools/list` measures 7,111 bytes for `observe`, 25,607 for `act` and 29,005 for `full`, against 7,111, 24,781 and 28,179 before.
+- The new text was cut first: no description on the arguments' type and three sentences for the tool. Most of the rest is the tool's fixed cost, its name, title, annotations and schema.
+- So the ceilings go up, to 25,700 for `act` and 29,100 for `full`, about 100 bytes above the new sizes, as the last ones were set. `observe` doesn't list the tool and stays at 7,125.
+- A sentence on `hold_ms` saying a held letter repeats in a text field adds 39 bytes, to 25,646 for `act` and 29,044 for `full`, within those ceilings.
