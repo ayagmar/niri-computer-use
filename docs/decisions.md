@@ -2398,3 +2398,15 @@ v32.1.0 is the newest release at least 7 days old. Its commit is the one its tag
 - The new text was cut first: no description on the arguments' type and three sentences for the tool. Most of the rest is the tool's fixed cost, its name, title, annotations and schema.
 - So the ceilings go up, to 25,700 for `act` and 29,100 for `full`, about 100 bytes above the new sizes, as the last ones were set. `observe` doesn't list the tool and stays at 7,125.
 - A sentence on `hold_ms` saying a held letter repeats in a text field adds 39 bytes, to 25,646 for `act` and 29,044 for `full`, within those ceilings.
+
+## 2026-12-01: dependency updates
+
+Dependabot's three open updates (#92, #93, #94) in one change. The cutoff is 2026-11-24, seven days before today.
+
+| Package or action | From | To | Published | Note |
+|---|---|---|---|---|
+| `zbus` | 6.3.0 | 6.5.0 | 2026-11-20 | Client-side fix: calls made after a dropped reader closed the connection are no longer sent. 6.6.0 (2026-11-30) is too new. `zbus_macros` is held at 6.5.0 (2026-11-20), the release zbus 6.5.0 ships with: Cargo picked 6.6.0. `zcheapstr` moves to 1.4.0 (2026-11-20). `zruntime` stays at 0.2.3. |
+| `toml` | 1.2.1 | 1.2.2 | 2026-11-21 | 1.2.3 (2026-11-25) is too new. `toml_parser` is held at 1.1.6 (2026-11-21), which 1.2.2 accepts: Cargo picked 1.1.7, from 2026-11-25. |
+| `taiki-e/install-action` | v2.90.6 | v2.90.8 | 2026-11-21 | `fe3acb53a98b62c772db35de75ce0e4595e7ca8c`, the commit the tag names (`git ls-remote`), in `ci.yml` and `release.yml`. v2.90.9 and later are from 2026-11-25 or newer. |
+
+- No package is added or removed from `Cargo.lock`, and the server's zbus features are unchanged.
