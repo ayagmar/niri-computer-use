@@ -713,7 +713,7 @@ struct KeyArgs {
     /// or `"none"` to skip the check, as for a shell panel.
     expect: ExpectArg,
     /// Hold each combination down this long, as for walking in a game; at most 10000 ms in
-    /// all.
+    /// all. A held letter repeats in a text field.
     #[schemars(
         with = "u32",
         range(min = 1, max = 10000),

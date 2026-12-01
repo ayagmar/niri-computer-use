@@ -2397,3 +2397,4 @@ v32.1.0 is the newest release at least 7 days old. Its commit is the one its tag
 - The new tool adds 826 bytes to `act` and `full`: `tools/list` measures 7,111 bytes for `observe`, 25,607 for `act` and 29,005 for `full`, against 7,111, 24,781 and 28,179 before.
 - The new text was cut first: no description on the arguments' type and three sentences for the tool. Most of the rest is the tool's fixed cost, its name, title, annotations and schema.
 - So the ceilings go up, to 25,700 for `act` and 29,100 for `full`, about 100 bytes above the new sizes, as the last ones were set. `observe` doesn't list the tool and stays at 7,125.
+- A sentence on `hold_ms` saying a held letter repeats in a text field adds 39 bytes, to 25,646 for `act` and 29,044 for `full`, within those ceilings.
