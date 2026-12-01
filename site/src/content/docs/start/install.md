@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install niri-computer-use with the install script or with cargo, add the agent skill, and check it against your niri session.
+description: Install niri-computer-use with the install script, cargo or Nix, add the agent skill, and check it against your niri session.
 sidebar:
   order: 1
 ---
@@ -15,16 +15,16 @@ sidebar:
 - Optional: [Noctalia](../../concepts/noctalia/) 5.2 for its panels and lock state, and an accessibility bus (at-spi2-core) for [`elements`](../../tools/elements/).
 - A monitor at transform `Normal`, for the pointer tools. `pointer_move`, `click`, `drag` and `scroll` act on the monitor of the screenshot they aim through, whatever other monitors there are; on a rotated monitor they refuse with [`untested_output_config`](../../reference/troubleshooting/#the-pointer-tools-fail-with-untested_output_config). The other tools, the keyboard and screenshots among them, work with any monitors.
 
-## Two ways to install
+## Ways to install
 
-Both give you the same server. The script is quicker and also installs the agent skill; cargo builds the crate on your machine and leaves the skill to you.
+All give you the same server. The script is quicker and also installs the agent skill; cargo builds the crate on your machine and leaves the skill to you; [Nix](#with-nix) builds it from the repository's flake, with the skill in the package.
 
-| | Install script | Cargo |
-|---|---|---|
-| Gets | The release binary for your machine, checked against its `.sha256` | The crate from crates.io, built on your machine |
-| Binary | `~/.local/bin/niri-computer-use` | `~/.cargo/bin/niri-computer-use` |
-| Skill | Installed and linked for Claude Code, Pi and Codex | From the [skills CLI](#the-skill) or the clone |
-| Update | Run the script again | Run `cargo install` again |
+| | Install script | Cargo | Nix |
+|---|---|---|---|
+| Gets | The release binary for your machine, checked against its `.sha256` | The crate from crates.io, built on your machine | The repository's flake, built with the Rust of the nixpkgs it pins |
+| Binary | `~/.local/bin/niri-computer-use` | `~/.cargo/bin/niri-computer-use` | `result/bin/niri-computer-use` in the clone |
+| Skill | Installed and linked for Claude Code, Pi and Codex | From the [skills CLI](#the-skill) or the clone | In the package, under `result/share/niri-computer-use/skills` |
+| Update | Run the script again | Run `cargo install` again | Run `git pull` and `nix build` again |
 
 ### With the install script
 
@@ -57,6 +57,19 @@ cargo install --locked --path .
 ```
 
 To update a source build, run `git pull` and the same `cargo install` again, inside the clone.
+
+### With Nix
+
+The repository is a flake. Its package, `packages.<system>.default` for `x86_64-linux` and `aarch64-linux`, builds the binary with the Rust and libxkbcommon of the nixos-unstable nixpkgs it pins in `flake.lock`, and holds the skill and the [Noctalia plugin](../noctalia-plugin/) as the install script lays them out, under `share/niri-computer-use`. Inside a clone:
+
+```sh
+nix build
+./result/bin/niri-computer-use status
+```
+
+To update, run `git pull` and `nix build` again in the clone.
+
+A flake that takes this one as an input installs the package and links its `share/niri-computer-use/skills/niri-computer-use` where its agents look for skills. The package brings no `grim`, `loginctl` or `notify-send`. As with the other builds, the server runs `grim` and `notify-send` from the client's `PATH`, and `loginctl` from the directories of [`NIRI_COMPUTER_USE_DESKTOP_PATH`](../../concepts/configuration/#environment), whose default includes NixOS's `/run/current-system/sw/bin`. Nix builds it without running its tests, which need the machine's own files and a niri.
 
 ## The skill
 
