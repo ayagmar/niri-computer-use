@@ -92,7 +92,11 @@ impl Fixture {
         // niri's runtime directory is private, and the server trusts no other.
         std::fs::set_permissions(dir.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
         for utility in UTILITIES {
-            std::os::unix::fs::symlink(locate(utility), dir.join("utils").join(utility)).unwrap();
+            std::os::unix::fs::symlink(
+                crate::utilities::locate(utility),
+                dir.join("utils").join(utility),
+            )
+            .unwrap();
         }
         let env = BTreeMap::from([
             ("PATH", dir.join("bin").into_os_string()),
@@ -285,26 +289,11 @@ pub(crate) fn file_at(file: &Path, text: &str, mode: u32) {
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// A copy of the utility `utility` at `file`, made as the fake programs are, so that a
-/// process running it has `file` as its executable.
-pub(crate) fn copy_of(utility: &str, file: &Path) {
-    copy_file(&locate(utility), file);
-}
-
 /// A copy of `from` at `file`, made as the fake programs are.
 pub(crate) fn copy_file(from: &Path, file: &Path) {
     let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::copy(from, file).unwrap();
-}
-
-/// The utility's path on the test's own `PATH`.
-fn locate(utility: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap();
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(utility))
-        .find(|file| file.is_file())
-        .unwrap()
 }
 
 /// Polls `done` every 20 ms until it holds, for at most `limit`.

@@ -7,6 +7,10 @@
 //! test code too.
 
 #[cfg(test)]
+#[path = "../src/test_support/utilities.rs"]
+mod utilities;
+
+#[cfg(test)]
 mod script {
     use std::io::{BufRead as _, BufReader, Write as _};
 
@@ -14,13 +18,20 @@ mod script {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::process::{Output, Stdio};
+    use std::sync::{Mutex, PoisonError};
     use std::time::Duration;
     use tokio::io::AsyncWriteExt as _;
+
+    use crate::utilities::locate;
 
     const LATEST: &str = "0.1.0";
     /// A release from before the Noctalia plugin, whose tarball has none.
     const BEFORE_PLUGIN: &str = "0.0.1";
     const DEADLINE: Duration = Duration::from_secs(60);
+    /// Held while writing or copying an executable and while spawning any child: a child
+    /// forked during a write would inherit the open file until it execs, and running the
+    /// executable meanwhile fails with "Text file busy".
+    static SPAWNING: Mutex<()> = Mutex::new(());
 
     struct Release {
         dir: PathBuf,
@@ -149,7 +160,10 @@ mod script {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
-            let mut child = command.spawn().unwrap();
+            let mut child = {
+                let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+                command.spawn().unwrap()
+            };
             if let Some(bytes) = stdin {
                 feed(child.stdin.take().unwrap(), bytes);
             }
@@ -236,10 +250,17 @@ mod script {
         reason = "the test builds its fake release with the system's tar and sha256sum"
     )]
     fn run_tool(program: &str, args: &[&std::ffi::OsStr]) -> Output {
-        let output = std::process::Command::new(program)
-            .args(args)
-            .output()
-            .unwrap();
+        let child = {
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            std::process::Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{program}: {output:?}");
         output
     }
@@ -259,8 +280,14 @@ mod script {
     }
 
     fn write_program(path: &Path, body: &str) {
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn copy_executable(from: &Path, to: &Path) {
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::copy(from, to).unwrap();
     }
 
     /// Serves `root` over HTTP until the test process ends, with `/latest` redirecting to the
@@ -1131,17 +1158,22 @@ mod script {
         );
     }
 
-    /// Runs `binary serve` from the release's directory, where `serve` is a FIFO, so a
-    /// copy of `cat` as the binary waits on it like a server waits on its client.
+    /// Runs `binary serve` from the release's directory, where `serve` is a script that
+    /// reads a line from the binary's stdin, a pipe the test holds, so a copy of `sh`
+    /// as the binary waits on it like a server waits on its client. Not a copy of `cat`:
+    /// coreutils built as one multicall binary picks the utility by its file name, and a
+    /// copy named `niri-computer-use` is none.
     #[expect(
         clippy::disallowed_methods,
         reason = "the test stands a server in for an agent's; it isn't part of the server"
     )]
     fn waiting_server(release: &Release, binary: &Path) -> std::process::Child {
-        run_tool("mkfifo", &[release.dir.join("serve").as_os_str()]);
+        std::fs::write(release.dir.join("serve"), "read -r line\n").unwrap();
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         std::process::Command::new(binary)
             .arg("serve")
             .current_dir(&release.dir)
+            .stdin(Stdio::piped())
             .spawn()
             .unwrap()
     }
@@ -1152,7 +1184,7 @@ mod script {
         release.publish(LATEST, "x86_64", None);
         let binary = release.home().join(".local/bin/niri-computer-use");
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        std::fs::copy("/bin/cat", &binary).unwrap();
+        copy_executable(&locate("sh"), &binary);
         let mut server = waiting_server(&release, &binary);
 
         let output = release.install(&[]).await;
@@ -1180,7 +1212,7 @@ mod script {
         std::fs::create_dir_all(&real).unwrap();
         let linked = release.dir.join("linked-bin");
         std::os::unix::fs::symlink(&real, &linked).unwrap();
-        std::fs::copy("/bin/cat", real.join("niri-computer-use")).unwrap();
+        copy_executable(&locate("sh"), &real.join("niri-computer-use"));
         let mut server = waiting_server(&release, &real.join("niri-computer-use"));
 
         let output = release

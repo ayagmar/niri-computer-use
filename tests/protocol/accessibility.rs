@@ -105,17 +105,20 @@ impl Desk {
     }
 }
 
-/// A process of its own for an app off the bus: a copy of `sleep`, with a file named as
-/// Chromium's ICU data beside it. A Chromium-family one maps that file, as Chromium does:
-/// it is a copy of the C library the test runs on, preloaded. Any other app leaves it
-/// unmapped, as the files of an unrelated install beside a program are.
+/// A process of its own for an app off the bus: a copy of `sh` reading a line from a
+/// pipe the test holds, so it ends with the test however the test ends, with a file named
+/// as Chromium's ICU data beside it. Not a copy of `sleep`: coreutils built as one
+/// multicall binary picks the utility by its file name, and a copy named `app` is none.
+/// A Chromium-family one maps that file, as Chromium does: it is a copy of the C library
+/// the test runs on, preloaded, so the `sh` on `PATH` must link that same C library. Any
+/// other app leaves it unmapped, as the files of an unrelated install beside a program are.
 #[expect(
     clippy::disallowed_methods,
     reason = "the test runs the window's app itself, as the desktop would"
 )]
 fn app(fixture: &Fixture, off_bus: OffBus) -> tokio::process::Child {
     let exe = fixture.path("app/app");
-    fixture::copy_of("sleep", &exe);
+    fixture::copy_file(&crate::utilities::locate("sh"), &exe);
     let icu = exe.with_file_name("icudtl.dat");
     fixture::copy_file(&c_library(), &icu);
     let mut command = tokio::process::Command::new(exe);
@@ -123,7 +126,12 @@ fn app(fixture: &Fixture, off_bus: OffBus) -> tokio::process::Child {
         command.env("LD_PRELOAD", &icu);
     }
     let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
-    command.arg("60").kill_on_drop(true).spawn().unwrap()
+    command
+        .args(["-c", "read -r line"])
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
 }
 
 /// The C library this test process has mapped.
