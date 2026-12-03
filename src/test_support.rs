@@ -1,6 +1,7 @@
 //! Helpers shared by unit tests.
 
 pub(crate) mod output_mode;
+pub(crate) mod utilities;
 pub(crate) mod wayland;
 
 use std::path::PathBuf;
@@ -25,7 +26,9 @@ pub(crate) fn fresh_dir(name: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
+    // In `/tmp` whatever `TMPDIR` says, because the sockets inside must fit the 108-byte
+    // limit on Unix socket paths.
+    let dir = std::path::Path::new("/tmp").join(format!(
         "niri-computer-use-{name}-{}-{nanos}",
         std::process::id()
     ));
@@ -39,7 +42,8 @@ pub(crate) fn short_dir(tag: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .subsec_nanos();
-    let dir = std::env::temp_dir().join(format!("ncu-{tag}-{}-{nanos}", std::process::id()));
+    let dir =
+        std::path::Path::new("/tmp").join(format!("ncu-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     dir
 }

@@ -372,12 +372,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_socket_is_unavailable() {
-        let socket = std::env::temp_dir().join(format!(
+        // In `/tmp` whatever `TMPDIR` says, so the path fits the limit on Unix socket paths
+        // and connecting fails because nothing is there.
+        let socket = Path::new("/tmp").join(format!(
             "niri-computer-use-missing-{}.sock",
             std::process::id()
         ));
         let error = send(&socket, &Request::Version).await.unwrap_err();
         assert_eq!(error.name, ErrorName::NiriUnavailable);
         assert!(error.detail.starts_with("connect to "), "{error:?}");
+        assert!(error.detail.contains("No such file"), "{error:?}");
     }
 }

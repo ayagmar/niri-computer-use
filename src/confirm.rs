@@ -129,7 +129,8 @@ mod tests {
 
     #[tokio::test]
     async fn no_answer_by_the_deadline_declines() {
-        let bin = notify_send("confirm-silent", "exec /bin/sleep 10");
+        let sleep = crate::test_support::utilities::locate("sleep");
+        let bin = notify_send("confirm-silent", &format!("exec '{}' 10", sleep.display()));
         let started = std::time::Instant::now();
         let error = asked(&bin, Duration::from_millis(300)).await.unwrap_err();
         assert_eq!(error.name, ErrorName::LeaseDeclined, "{error:?}");

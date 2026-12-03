@@ -22,6 +22,9 @@ mod noctalia;
 #[cfg(test)]
 #[path = "../../src/test_support/output_mode.rs"]
 mod output_mode;
+#[cfg(test)]
+#[path = "../../src/test_support/utilities.rs"]
+mod utilities;
 
 #[cfg(test)]
 mod accessibility;

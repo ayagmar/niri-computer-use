@@ -7,6 +7,10 @@
 //! test code too.
 
 #[cfg(test)]
+#[path = "../src/test_support/utilities.rs"]
+mod utilities;
+
+#[cfg(test)]
 mod script {
     use std::io::{BufRead as _, BufReader, Write as _};
 
@@ -14,13 +18,49 @@ mod script {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::process::{Output, Stdio};
+    use std::sync::{Mutex, PoisonError};
     use std::time::Duration;
     use tokio::io::AsyncWriteExt as _;
+
+    use crate::utilities::locate;
 
     const LATEST: &str = "0.1.0";
     /// A release from before the Noctalia plugin, whose tarball has none.
     const BEFORE_PLUGIN: &str = "0.0.1";
     const DEADLINE: Duration = Duration::from_secs(60);
+    /// Held while writing or copying an executable and while spawning any child: a child
+    /// forked during a write would inherit the open file until it execs, and running the
+    /// executable meanwhile fails with "Text file busy".
+    static SPAWNING: Mutex<()> = Mutex::new(());
+    /// System utilities `install.sh` and its tests need, linked from the test's own `PATH`
+    /// so the script sees neither the host's agents nor a fixed FHS layout.
+    const UTILITIES: [&str; 25] = [
+        "cat",
+        "chmod",
+        "cp",
+        "curl",
+        "dirname",
+        "flock",
+        "grep",
+        "gzip",
+        "ln",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "readlink",
+        "rm",
+        "script",
+        "sed",
+        "setsid",
+        "sh",
+        "sha256sum",
+        "sleep",
+        "tail",
+        "tar",
+        "timeout",
+        "tr",
+        "uname",
+    ];
 
     struct Release {
         dir: PathBuf,
@@ -35,8 +75,12 @@ mod script {
                 .as_nanos();
             let dir = std::env::temp_dir()
                 .join(format!("ncu-install-{name}-{}-{nanos}", std::process::id()));
-            for sub in ["home dir", "tmp", "fakes", "releases", "stage"] {
+            for sub in ["home dir", "tmp", "fakes", "system", "releases", "stage"] {
                 std::fs::create_dir_all(dir.join(sub)).unwrap();
+            }
+            for utility in UTILITIES {
+                std::os::unix::fs::symlink(locate(utility), dir.join("system").join(utility))
+                    .unwrap();
             }
             let release = Self { dir };
             release.fake(
@@ -53,6 +97,15 @@ mod script {
         /// A program the script finds on `PATH` before the system's.
         fn fake(&self, program: &str, body: &str) {
             write_program(&self.dir.join("fakes").join(program), body);
+        }
+
+        /// A fake `program` that runs `before` and falls through to the real `program`.
+        fn wrap(&self, program: &str, before: &str) {
+            let real = locate(program);
+            self.fake(
+                program,
+                &format!("{before}\nexec '{}' \"$@\"\n", real.display()),
+            );
         }
 
         /// Publishes `version`'s tarball for `arch` and its `.sha256`, which is `sha256` of
@@ -131,8 +184,11 @@ mod script {
             stdin: Option<Vec<u8>>,
         ) -> Output {
             let releases = serve(self.dir.join("releases"));
-            let fakes = self.dir.join("fakes");
-            let path = format!("{}:/usr/local/bin:/usr/bin:/bin", fakes.display());
+            let path = format!(
+                "{}:{}",
+                self.dir.join("fakes").display(),
+                self.dir.join("system").display()
+            );
             command
                 .env_clear()
                 .env("PATH", path)
@@ -149,7 +205,10 @@ mod script {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
-            let mut child = command.spawn().unwrap();
+            let mut child = {
+                let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+                command.spawn().unwrap()
+            };
             if let Some(bytes) = stdin {
                 feed(child.stdin.take().unwrap(), bytes);
             }
@@ -157,29 +216,6 @@ mod script {
                 .await
                 .unwrap()
                 .unwrap()
-        }
-
-        /// A `PATH` with the fakes and every system program but `hidden`, such as one the
-        /// host has installed and the test needs to be missing.
-        fn path_without(&self, hidden: &str) -> String {
-            let system = self.dir.join("system");
-            std::fs::create_dir_all(&system).unwrap();
-            let programs = ["/usr/local/bin", "/usr/bin", "/bin"]
-                .into_iter()
-                .filter_map(|dir| std::fs::read_dir(dir).ok())
-                .flatten()
-                .map(Result::unwrap)
-                .filter(|program| program.file_name() != hidden);
-            for program in programs {
-                // The first directory's copy of a program wins, as on `PATH`.
-                let linked =
-                    std::os::unix::fs::symlink(program.path(), system.join(program.file_name()));
-                let taken = linked
-                    .as_ref()
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists);
-                assert!(linked.is_ok() || taken, "{linked:?}");
-            }
-            format!("{}:{}", self.dir.join("fakes").display(), system.display())
         }
 
         /// Whether the script left nothing in its temporary directory.
@@ -236,10 +272,17 @@ mod script {
         reason = "the test builds its fake release with the system's tar and sha256sum"
     )]
     fn run_tool(program: &str, args: &[&std::ffi::OsStr]) -> Output {
-        let output = std::process::Command::new(program)
-            .args(args)
-            .output()
-            .unwrap();
+        let child = {
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            std::process::Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{program}: {output:?}");
         output
     }
@@ -259,8 +302,14 @@ mod script {
     }
 
     fn write_program(path: &Path, body: &str) {
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn copy_executable(from: &Path, to: &Path) {
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::copy(from, to).unwrap();
     }
 
     /// Serves `root` over HTTP until the test process ends, with `/latest` redirecting to the
@@ -787,9 +836,9 @@ mod script {
         let older = release.install(&[("NCU_VERSION", "0.0.9")]).await;
         assert!(older.status.success(), "{older:?}");
         // The skill's copy fails, as on a full disk, after the binary's copy succeeded.
-        release.fake(
+        release.wrap(
             "cp",
-            "case $1 in -R) echo 'cp: No space left on device' >&2; exit 1 ;; esac\nexec /bin/cp \"$@\"\n",
+            "case $1 in -R) echo 'cp: No space left on device' >&2; exit 1 ;; esac",
         );
 
         let output = release.install(&[]).await;
@@ -834,9 +883,9 @@ mod script {
         assert!(older.status.success(), "{older:?}");
         // The rename of the staged skill into place fails, after the installed one was set
         // aside: the script stops there, as if it were killed between the two.
-        release.fake(
+        release.wrap(
             "mv",
-            "case $1 in */skills/.niri-computer-use.new.*) echo 'mv: interrupted' >&2; exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+            "case $1 in */skills/.niri-computer-use.new.*) echo 'mv: interrupted' >&2; exit 1 ;; esac",
         );
 
         let output = release.install(&[]).await;
@@ -863,9 +912,9 @@ mod script {
         release.publish(LATEST, "x86_64", None);
         let older = release.install(&[("NCU_VERSION", "0.0.9")]).await;
         assert!(older.status.success(), "{older:?}");
-        release.fake(
+        release.wrap(
             "mv",
-            "case $1 in */skills/.niri-computer-use.new.*) kill -TERM \"$PPID\"; exit 0 ;; esac\nexec /bin/mv \"$@\"\n",
+            "case $1 in */skills/.niri-computer-use.new.*) kill -TERM \"$PPID\"; exit 0 ;; esac",
         );
 
         let output = release.install_piped(&[], None).await;
@@ -893,9 +942,9 @@ mod script {
         let skills = release.home().join(".local/share/niri-computer-use/skills");
         let dead = format!(".niri-computer-use.old.{}", pid_max() + 1);
         std::fs::rename(skills.join("niri-computer-use"), skills.join(&dead)).unwrap();
-        release.fake(
+        release.wrap(
             "cp",
-            "case $1 in -R) echo 'cp: No space left on device' >&2; exit 1 ;; esac\nexec /bin/cp \"$@\"\n",
+            "case $1 in -R) echo 'cp: No space left on device' >&2; exit 1 ;; esac",
         );
 
         let output = release.install(&[]).await;
@@ -917,9 +966,9 @@ mod script {
         release.publish(LATEST, "x86_64", None);
         let older = release.install(&[("NCU_VERSION", "0.0.9")]).await;
         assert!(older.status.success(), "{older:?}");
-        release.fake(
+        release.wrap(
             "mv",
-            "case $2 in */skills/.niri-computer-use.old.*) sleep 0.3 ;; esac\nexec /bin/mv \"$@\"\n",
+            "case $2 in */skills/.niri-computer-use.old.*) sleep 0.3 ;; esac",
         );
 
         let (first, second) = tokio::join!(release.install(&[]), release.install(&[]));
@@ -1039,9 +1088,7 @@ mod script {
         let link = home.join(".local/share/noctalia/plugins/niri-computer-use");
         let enable = "noctalia msg plugins enable ayagmar/niri-computer-use";
 
-        let without = release
-            .install(&[("PATH", &release.path_without("noctalia"))])
-            .await;
+        let without = release.install(&[]).await;
 
         assert!(without.status.success(), "{without:?}");
         assert_eq!(
@@ -1077,9 +1124,7 @@ mod script {
         let release = Release::new("steps", "x86_64");
         release.publish(LATEST, "x86_64", None);
 
-        let without = release
-            .install(&[("PATH", &release.path_without("noctalia"))])
-            .await;
+        let without = release.install(&[]).await;
         release.fake("noctalia", "exit 0\n");
         let with = release.install(&[]).await;
 
@@ -1131,17 +1176,22 @@ mod script {
         );
     }
 
-    /// Runs `binary serve` from the release's directory, where `serve` is a FIFO, so a
-    /// copy of `cat` as the binary waits on it like a server waits on its client.
+    /// Runs `binary serve` from the release's directory, where `serve` is a script that
+    /// reads a line from the binary's stdin, a pipe the test holds, so a copy of `sh`
+    /// as the binary waits on it like a server waits on its client. Not a copy of `cat`:
+    /// coreutils built as one multicall binary picks the utility by its file name, and a
+    /// copy named `niri-computer-use` is none.
     #[expect(
         clippy::disallowed_methods,
         reason = "the test stands a server in for an agent's; it isn't part of the server"
     )]
     fn waiting_server(release: &Release, binary: &Path) -> std::process::Child {
-        run_tool("mkfifo", &[release.dir.join("serve").as_os_str()]);
+        std::fs::write(release.dir.join("serve"), "read -r line\n").unwrap();
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         std::process::Command::new(binary)
             .arg("serve")
             .current_dir(&release.dir)
+            .stdin(Stdio::piped())
             .spawn()
             .unwrap()
     }
@@ -1152,7 +1202,7 @@ mod script {
         release.publish(LATEST, "x86_64", None);
         let binary = release.home().join(".local/bin/niri-computer-use");
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        std::fs::copy("/bin/cat", &binary).unwrap();
+        copy_executable(&locate("sh"), &binary);
         let mut server = waiting_server(&release, &binary);
 
         let output = release.install(&[]).await;
@@ -1180,7 +1230,7 @@ mod script {
         std::fs::create_dir_all(&real).unwrap();
         let linked = release.dir.join("linked-bin");
         std::os::unix::fs::symlink(&real, &linked).unwrap();
-        std::fs::copy("/bin/cat", real.join("niri-computer-use")).unwrap();
+        copy_executable(&locate("sh"), &real.join("niri-computer-use"));
         let mut server = waiting_server(&release, &real.join("niri-computer-use"));
 
         let output = release
