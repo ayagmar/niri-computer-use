@@ -1,4 +1,5 @@
-//! Host utilities found on the test's own `PATH`, shared by protocol and install tests.
+//! Host utilities found on the test's own `PATH`, shared by unit, protocol and install
+//! tests.
 
 use std::path::PathBuf;
 

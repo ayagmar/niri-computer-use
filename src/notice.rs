@@ -162,7 +162,8 @@ mod tests {
             "notice-no-server",
             "echo 'Failed to connect to the notification server' >&2; exit 1",
         );
-        let hanging = notify_send("notice-hanging", "exec /bin/sleep 10");
+        let sleep = crate::test_support::utilities::locate("sleep");
+        let hanging = notify_send("notice-hanging", &format!("exec '{}' 10", sleep.display()));
         let missing = crate::test_support::fresh_dir("notice-missing");
         let notices = Notices::default();
         for (bin, said) in [
