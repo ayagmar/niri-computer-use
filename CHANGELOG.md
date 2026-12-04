@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.2.2 - 2026-12-04
+
+### Fixed
+
+- The test suite passes in Nix builds and on systems whose coreutils is one multicall binary, such as uutils on Ubuntu. The tests find utilities through `PATH` instead of `/bin` and `/usr/bin`, copy `sh` where they copied coreutils, and keep their Unix sockets under `/tmp` so a long `TMPDIR` doesn't push them past the socket path limit.
+- `Cargo.lock` moves from the yanked `pin-project-lite` 0.2.17 to 0.2.19.
+
 ## 0.2.1 - 2026-12-01
 
 ### Added
