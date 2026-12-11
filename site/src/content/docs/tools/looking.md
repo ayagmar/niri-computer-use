@@ -36,9 +36,10 @@ No arguments. The readiness report, also printed by `niri-computer-use status`:
 | `stop` | whether the stop flag is set for this niri instance (`niri-computer-use stop`, cleared by `niri-computer-use resume`) |
 | `stop_key`, `stop_key_detail` | whether niri's config binds a key to `niri-computer-use stop`: `bound` when the bind niri ends up with for a key, the last one for it across the config and its includes, starts `niri-computer-use stop` with a program that is there (a path, or a bare name on niri's `PATH`); `not_found` when no bind does, also when a later bind for the same key replaces it or the program the bind names isn't there; or `unknown` when that can't be told for sure (niri out of reach, a config file that can't be read or that niri would refuse, niri reporting that its last config load failed, a bare name on none of niri's `PATH`, or a bind that names `niri-computer-use` in a form the server doesn't read, such as through `systemd-run`); and the file and key with the bind, the file read, or why it is unknown. The server reads the file the running niri was started with (`-c`, `NIRI_CONFIG`, then `$XDG_CONFIG_HOME/niri/config.kdl` or `/etc/niri/config.kdl`) and the files it includes |
 | `lock.state` | `locked`, `unlocked` or `unknown` |
-| `lock.source` | `logind`, `noctalia` or `none`: the screen counts as locked when logind's `LockedHint` or Noctalia's `locked` says so |
+| `lock.source` | `logind`, `noctalia`, `dms` or `none`: the screen counts as locked when logind's `LockedHint`, Noctalia's `locked` or DankMaterialShell's lock status says so |
 | `lock.session` | the logind session asked: the one in niri's own `XDG_SESSION_ID`, which is where niri sets the hint |
 | `lock.logind_error` | why logind couldn't answer, or null |
+| `lock.dms_error` | with DankMaterialShell installed, why it couldn't answer; absent when it answered or isn't installed |
 | `outputs.pointer_supported`, `outputs.pointer_outputs`, `outputs.reason` | whether any of niri's outputs is a setup the virtual pointer is tested on (a monitor at transform `Normal`, or nested niri's `winit` window as its only output), which ones are, and why the others aren't |
 | `noctalia` | `running`, `not_running` or `not_installed` |
 | `noctalia_error` | why Noctalia counts as not running, or null |
@@ -59,7 +60,7 @@ No arguments. The readiness report, also printed by `niri-computer-use status`:
 | `shared.setting`, `shared.error` | this client's [`shared`](../../concepts/configuration/#shared) setting, `on`, `off` or `required`, from `NIRI_COMPUTER_USE_SHARED` or else the policy file, and why the variable was refused |
 | `tools.profile`, `tools.source`, `tools.error` | the [tool profile](../../concepts/configuration/#tools) this server lists, whether the policy file, `NIRI_COMPUTER_USE_TOOLS` or both chose it, and why the variable was ignored |
 | `binaries` | whether `grim` and `notify-send` are on this client's `PATH` |
-| `desktop_programs` | the directories searched for `loginctl` and `noctalia` at startup (`search`), and the path found for each, or null |
+| `desktop_programs` | the directories searched for `loginctl`, `noctalia` and `dms` at startup (`search`), and the path found for each, or null |
 
 ## `desktop_state`
 

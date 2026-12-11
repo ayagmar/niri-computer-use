@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Added
+
+- DankMaterialShell is a lock source. With `dms` installed, the server asks the DMS shell serving its display for `lock status` over Quickshell's IPC socket, beside logind and Noctalia, and a locked answer wins. A niri started without `--session` can now be driven under DMS, where every action was refused with `screen_locked`. `status` reports `lock.source: dms` and, when DMS can't answer, `lock.dms_error`. With a custom lock command set in DMS, its answer counts only when it says locked. A DMS shell that doesn't answer within 100 ms counts as no answer, so a stuck shell doesn't hold up actions logind answers for. `desk start` records the host's DMS in `host.json` when its shell answers then, and the desk reads it too; a DMS installed but not running isn't recorded.
+
 ### Fixed
 
 - `serde_json` 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and `serde` 1.0.228 in place of the yanked 1.0.229.

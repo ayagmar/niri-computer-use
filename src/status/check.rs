@@ -69,6 +69,7 @@ struct LockView {
     state: String,
     source: String,
     logind_error: Option<String>,
+    dms_error: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -215,14 +216,19 @@ fn display(error: Option<&ErrorView>) -> Option<Line> {
 fn lock(lock: &LockView) -> Line {
     match lock.state.as_str() {
         "unknown" => {
-            let why = lock
-                .logind_error
-                .as_deref()
-                .map(|error| format!(" ({error})"))
-                .unwrap_or_default();
+            let dms = lock.dms_error.as_ref().map(|error| format!("DMS: {error}"));
+            let reasons: Vec<&str> = [lock.logind_error.as_deref(), dms.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect();
+            let why = if reasons.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", reasons.join("; "))
+            };
             Line::blocker(
                 format!("lock state: unknown{why}, so every action is refused"),
-                "start niri with `niri --session` (as `niri-session` does), or run Noctalia",
+                "start niri with `niri --session` (as `niri-session` does), or run Noctalia or DankMaterialShell",
             )
         }
         state => Line::met(format!("lock state: {state}, read from {}", lock.source)),
@@ -554,6 +560,28 @@ Not ready: 1 blocker."
             assert_eq!(verdict.blockers, 1, "{}", verdict.text);
             assert!(verdict.text.ends_with("Not ready: 1 blocker."));
         }
+    }
+
+    /// Catches an unknown lock state that hides why DMS couldn't answer.
+    #[test]
+    fn an_unknown_lock_says_why_logind_and_dms_couldnt_answer() {
+        let lock = json!({
+            "state": "unknown",
+            "source": "none",
+            "logind_error": "niri runs without --session",
+            "dms_error": "DMS's shell didn't answer within 100ms"
+        });
+        let verdict = with(&[("/lock", lock)]);
+        let line = "✗ lock state: unknown (niri runs without --session; DMS: DMS's shell didn't answer within 100ms), so every action is refused\n";
+        assert!(verdict.text.contains(line), "{}", verdict.text);
+        assert!(
+            verdict
+                .text
+                .contains("or run Noctalia or DankMaterialShell"),
+            "{}",
+            verdict.text
+        );
+        assert_eq!(verdict.blockers, 1, "{}", verdict.text);
     }
 
     #[test]

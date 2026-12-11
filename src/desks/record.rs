@@ -162,14 +162,18 @@ pub(crate) struct Host {
 }
 
 /// Where the host's lock state is read, as `desk start` found it: logind's locked hint
-/// for the session the host's niri runs in, and the host's Noctalia. A desk's server reads
-/// exactly these, whatever its own environment finds.
+/// for the session the host's niri runs in, the host's Noctalia and the host's DMS. A
+/// desk's server reads exactly these, whatever its own environment finds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LockSources {
     /// The logind session whose hint the host's niri sets.
     pub(crate) logind_session: Option<String>,
     /// The host's Noctalia's socket, when the host has Noctalia.
     pub(crate) noctalia: Option<PathBuf>,
+    /// Where the host's DMS shell is found, when the host has DMS. A `host.json` written
+    /// before DMS counted has none.
+    #[serde(default)]
+    pub(crate) dms: Option<crate::dms::Session>,
 }
 
 /// Replaces the file at `path` with `value`, readable by the user alone.
@@ -253,6 +257,34 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"phase\": \"failed\""), "{text}");
         assert!(!dir.join("desk.json.partial").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Catches a desk started by an earlier build, whose `host.json` has no `dms`, that
+    /// its server can no longer read, and so can never act on.
+    #[test]
+    fn a_host_record_from_before_dms_reads_without_it() {
+        let dir = crate::test_support::fresh_dir("desk-host");
+        let path = dir.join("host.json");
+        let earlier = r#"{"runtime_dir": "/run/user/1000", "niri_socket": null,
+            "wayland_display": "wayland-1", "session_bus": null,
+            "lock": {"logind_session": "3", "noctalia": null}}"#;
+        std::fs::write(&path, earlier).unwrap();
+        let host: Host = read(&path).unwrap();
+        assert_eq!(host.lock.logind_session.as_deref(), Some("3"));
+        assert_eq!(host.lock.dms, None);
+        let with_dms = Host {
+            lock: LockSources {
+                dms: Some(crate::dms::Session {
+                    runtime_dir: PathBuf::from("/run/user/1000"),
+                    wayland_display: "wayland-1".to_owned(),
+                }),
+                ..host.lock.clone()
+            },
+            ..host
+        };
+        write(&path, &with_dms).unwrap();
+        assert_eq!(read::<Host>(&path).unwrap(), with_dms);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
