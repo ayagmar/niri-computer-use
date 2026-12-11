@@ -89,8 +89,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["now"] }
 niri-ipc = "=26.4.0"
 rmcp = { version = "3.11.0", features = ["transport-io"] }
 rustix = { version = "1.1.5", features = ["event", "fs", "process", "time"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.157"
 toml = { version = "1.2.2", default-features = false, features = ["std", "serde", "parse"] }
 tokio = { version = "1.53.3", default-features = false, features = ["rt", "macros", "net", "time", "io-util", "io-std", "sync", "process"] }
 wayland-client = "0.31.15"
