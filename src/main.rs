@@ -13,6 +13,7 @@ mod control;
 mod coords;
 mod desks;
 mod discover;
+mod dms;
 mod elements;
 mod engine;
 mod error;
@@ -56,8 +57,8 @@ pub(crate) struct Env {
     /// The compositor instance, resolved once at startup, which names the runtime
     /// directory.
     pub(crate) instance: control::runtime::Instance,
-    /// `loginctl` and `noctalia`, found by `read` and by no other constructor, so a test's
-    /// environment never searches the host's directories.
+    /// `loginctl`, `noctalia` and `dms`, found by `read` and by no other constructor, so
+    /// a test's environment never searches the host's directories.
     pub(crate) desktop: runner::Desktop,
     pub(crate) runtime_dir: Option<PathBuf>,
     pub(crate) wayland_display: Option<OsString>,
@@ -185,9 +186,11 @@ impl Env {
             niri::Socket::at,
         );
         Ok(Self {
-            // A desk has no shell of its own; the host's Noctalia is read for the lock only.
+            // A desk has no shell of its own; the host's Noctalia and DMS are read for the
+            // lock only.
             desktop: runner::Desktop {
                 noctalia: None,
+                dms: None,
                 ..self.desktop
             },
             place: desks::join::Place::Desk(Box::new(joined)),
@@ -824,6 +827,10 @@ mod tests {
             lock: record::LockSources {
                 logind_session: Some("4".to_owned()),
                 noctalia: Some(dir.join("noctalia-wayland-0.sock")),
+                dms: Some(dms::Session {
+                    runtime_dir: dir.to_path_buf(),
+                    wayland_display: "wayland-0".to_owned(),
+                }),
             },
         };
         record::write(&layout.host(), &host).unwrap();
@@ -862,12 +869,41 @@ mod tests {
         let host_niri = dir.join("niri.wayland-0.3.sock");
         assert_eq!(env.host_niri.path().unwrap(), host_niri.as_path());
         assert_eq!(env.desktop.noctalia, None);
+        assert_eq!(env.desktop.dms, None);
         let lock = env.desk().unwrap().host.lock.clone();
         assert_eq!(lock.noctalia, Some(dir.join("noctalia-wayland-0.sock")));
+        assert_eq!(
+            lock.dms,
+            Some(dms::Session {
+                runtime_dir: dir.clone(),
+                wayland_display: "wayland-0".to_owned(),
+            })
+        );
         assert_eq!(lock.logind_session.as_deref(), Some("4"));
         let children: std::collections::BTreeMap<_, _> = env.session_vars().into_iter().collect();
         assert_eq!(children["NIRI_SOCKET"], niri.as_os_str());
         assert_eq!(children["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/host/bus");
+        // A host that found Noctalia and DMS still clears both on the desk, keeping loginctl.
+        let with_shells = Env {
+            runtime_dir: Some(dir.clone()),
+            desktop: runner::Desktop {
+                search: "/usr/bin".to_owned(),
+                loginctl: Some(PathBuf::from("/usr/bin/loginctl")),
+                noctalia: Some(PathBuf::from("/usr/bin/noctalia")),
+                dms: Some(PathBuf::from("/usr/bin/dms")),
+            },
+            ..Env::default()
+        };
+        let joined = with_shells
+            .join_with(&name, discover::Probe::Offline, |_| None, &roots)
+            .await
+            .unwrap();
+        assert_eq!(
+            joined.desktop.loginctl,
+            Some(PathBuf::from("/usr/bin/loginctl"))
+        );
+        assert_eq!(joined.desktop.noctalia, None);
+        assert_eq!(joined.desktop.dms, None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

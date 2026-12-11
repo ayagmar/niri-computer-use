@@ -12,7 +12,7 @@ sidebar:
 - For a release build, x86_64 or aarch64 Linux with glibc 2.39 or newer; both builds have the same requirements. To build it yourself, Rust 1.99 or newer.
 - libxkbcommon, which the keyboard code links against. To build, its headers too (`libxkbcommon-dev` on Debian and Ubuntu, `libxkbcommon` on Arch).
 - At run time: `grim` for screenshots and `loginctl` from systemd for the lock state.
-- Optional: [Noctalia](../../concepts/noctalia/) 5.2 for its panels and lock state, and an accessibility bus (at-spi2-core) for [`elements`](../../tools/elements/).
+- Optional: [Noctalia](../../concepts/noctalia/) 5.2 for its panels and lock state, DankMaterialShell 2.1 or later for its lock state, and an accessibility bus (at-spi2-core) for [`elements`](../../tools/elements/).
 - A monitor at transform `Normal`, for the pointer tools. `pointer_move`, `click`, `drag` and `scroll` act on the monitor of the screenshot they aim through, whatever other monitors there are; on a rotated monitor they refuse with [`untested_output_config`](../../reference/troubleshooting/#the-pointer-tools-fail-with-untested_output_config). The other tools, the keyboard and screenshots among them, work with any monitors.
 
 ## Ways to install
@@ -165,6 +165,7 @@ It prints one line per prerequisite, `✓` or `✗`, with how to fix each `✗`,
 | `binaries` | `grim` `true`; `notify-send` for [`notify_on_lease`](../../concepts/configuration/#notify_on_lease) and [`confirm_lease`](../../concepts/configuration/#confirm_lease) |
 | `desktop_programs.loginctl` | a path such as `/usr/bin/loginctl` |
 | `desktop_programs.noctalia` | with Noctalia installed, a path such as `/usr/bin/noctalia`; `null` when it is installed elsewhere, such as a Nix user profile or `~/.local/bin`: set [`NIRI_COMPUTER_USE_DESKTOP_PATH`](../../concepts/configuration/#environment) to its directories, the same for every client |
+| `desktop_programs.dms` | with DankMaterialShell installed, a path such as `/usr/bin/dms`; `null` when it is installed elsewhere, as for Noctalia |
 
 Every field is described under [`status`](../../tools/looking/#status).
 

@@ -1056,7 +1056,7 @@ pub(crate) fn refuse_lock(lock: LockState) -> Option<ToolError> {
         )),
         LockState::Unknown => Some(ToolError::new(
             ErrorName::ScreenLocked,
-            "the lock state is unknown: neither logind nor Noctalia answered (see status.lock)",
+            "the lock state is unknown: none of logind, Noctalia and DankMaterialShell answered (see status.lock)",
         )),
     }
 }
@@ -1064,8 +1064,8 @@ pub(crate) fn refuse_lock(lock: LockState) -> Option<ToolError> {
 /// `screen_locked` while the screen is known to be locked, for a tool that returns what
 /// the screen shows: an image, accessible names or window titles, which the lock screen
 /// hides. An unknown lock state doesn't refuse it: actions already refuse then, and
-/// refusing looks too would leave a session without logind's hint or Noctalia nothing at
-/// all (see `docs/decisions.md`).
+/// refusing looks too would leave a session without logind's hint, Noctalia or DMS
+/// nothing at all (see `docs/decisions.md`).
 pub(crate) fn refuse_observe(lock: LockState) -> Option<ToolError> {
     match lock {
         LockState::Locked => Some(ToolError::new(
@@ -1918,13 +1918,15 @@ app_id = "foot"
             }),
             None
         );
-        assert_eq!(
-            name(Facts {
-                lock: LockState::Unknown,
-                ..ok
-            }),
-            Some(ErrorName::ScreenLocked)
-        );
+        let unknown = refuse_control(Facts {
+            lock: LockState::Unknown,
+            ..ok
+        })
+        .unwrap();
+        assert_eq!(unknown.name, ErrorName::ScreenLocked);
+        for source in ["logind", "Noctalia", "DankMaterialShell"] {
+            assert!(unknown.detail.contains(source), "{}", unknown.detail);
+        }
         assert_eq!(
             name(Facts {
                 event_stream: Some(StreamState::Disconnected),

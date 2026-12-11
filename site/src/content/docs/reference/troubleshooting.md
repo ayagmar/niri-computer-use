@@ -17,13 +17,13 @@ You run more than one niri session as the same user, and the server won't guess 
 
 ## The lease is refused with `screen_locked` while the screen is unlocked
 
-The server acts only when it knows the screen is unlocked, and here it doesn't know. `status` shows `lock.state: unknown` and why under `lock.logind_error`, for example:
+The server acts only when it knows the screen is unlocked, and here it doesn't know. `status` shows `lock.state: unknown` and why under `lock.logind_error`, and under `lock.dms_error` when DankMaterialShell is installed, for example:
 
 ```text
 niri runs without --session, so it sets no logind locked hint
 ```
 
-niri sets logind's lock hint only when it runs as `niri --session`, which is how display managers and `niri-session` start it. Start niri that way, or run Noctalia, which reports the lock state itself. Without either, the server won't act.
+niri sets logind's lock hint only when it runs as `niri --session`, which is how display managers and `niri-session` start it. Start niri that way, or run Noctalia or DankMaterialShell 2.1 or later, which report the lock state themselves. Without any of them, the server won't act. DankMaterialShell is found through the files `dms run` writes in `XDG_RUNTIME_DIR`, so start it with `dms run`, as its niri setup does, in the same session as niri. The server asks it only when it found `dms` when it started: if `status.desktop_programs.dms` is null, set [`NIRI_COMPUTER_USE_DESKTOP_PATH`](../../concepts/configuration/#environment) to the directories that hold `dms` and `loginctl`, the same for every client.
 
 ## Every action fails with `stopped`
 
@@ -43,9 +43,9 @@ niri-computer-use: a server holds the lease: PID … (…); end that agent or it
 
 ## `shell_panel` is missing, or Noctalia is unavailable
 
-`shell_panel` is listed, and `desktop_state` has `shell`, only when the server found `noctalia` when it started; `status.desktop_programs` shows where it looked. Install Noctalia and restart the agent's session. If it is installed outside those directories, such as in a Nix user profile or `~/.local/bin`, set [`NIRI_COMPUTER_USE_DESKTOP_PATH`](../../concepts/configuration/#environment) to the same directories for every client. In shared mode, a client that sets other directories is served standalone, and its bridge says so on stderr: `refused this client (session_mismatch): the bridge looks for loginctl and noctalia in …`.
+`shell_panel` is listed, and `desktop_state` has `shell`, only when the server found `noctalia` when it started; `status.desktop_programs` shows where it looked. Install Noctalia and restart the agent's session. If it is installed outside those directories, such as in a Nix user profile or `~/.local/bin`, set [`NIRI_COMPUTER_USE_DESKTOP_PATH`](../../concepts/configuration/#environment) to the same directories for every client. In shared mode, a client that sets other directories is served standalone, and its bridge says so on stderr: `refused this client (session_mismatch): the bridge looks for loginctl, noctalia and dms in …`.
 
-If `shell_panel` fails, or `desktop_state`'s `shell` is, `noctalia_unavailable`, Noctalia isn't running: `status` shows `noctalia: not_running` and a `noctalia_error` such as `…/noctalia-wayland-1.sock: connect: No such file or directory`. Start Noctalia. While it isn't running, the lock state depends on logind alone, so without `niri --session` the lease is refused.
+If `shell_panel` fails, or `desktop_state`'s `shell` is, `noctalia_unavailable`, Noctalia isn't running: `status` shows `noctalia: not_running` and a `noctalia_error` such as `…/noctalia-wayland-1.sock: connect: No such file or directory`. Start Noctalia. While it isn't running, the lock state comes from logind or DankMaterialShell, so without `niri --session` or a running DankMaterialShell the lease is refused.
 
 ## `elements` and the element actions aren't listed
 

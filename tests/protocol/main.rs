@@ -1,6 +1,6 @@
-//! Protocol checks: the server binary over stdio, against a fake niri, a fake Noctalia and
-//! fake programs in a directory of the test's own. Nothing here reaches the real desktop,
-//! clipboard or audit log.
+//! Protocol checks: the server binary over stdio, against a fake niri, a fake Noctalia, a
+//! fake DMS and fake programs in a directory of the test's own. Nothing here reaches the
+//! real desktop, clipboard or audit log.
 //!
 //! Every module is `cfg(test)`, which always holds here, so Clippy treats the helpers as
 //! test code too.
@@ -11,6 +11,8 @@ mod atspi;
 mod client;
 #[cfg(test)]
 mod clipboard;
+#[cfg(test)]
+mod dms;
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]

@@ -187,7 +187,7 @@ pub(crate) struct Hello {
     exe: Exe,
     niri_socket: PathBuf,
     wayland_socket: Option<PathBuf>,
-    /// Where the bridge looks for `loginctl` and `noctalia`.
+    /// Where the bridge looks for `loginctl`, `noctalia` and `dms`.
     desktop_path: String,
     unrestricted: Option<String>,
     confirm_lease: Option<String>,
@@ -381,13 +381,13 @@ impl Own {
                 ),
             ));
         }
-        // Each client of an engine gets the `loginctl` and `noctalia` it found, so a
+        // Each client of an engine gets the `loginctl`, `noctalia` and `dms` it found, so a
         // client's own setting can't change them for the others.
         if hello.desktop_path != self.desktop_path {
             return Err((
                 Refusal::SessionMismatch,
                 format!(
-                    "the bridge looks for loginctl and noctalia in {:?}; this engine looked in {:?}",
+                    "the bridge looks for loginctl, noctalia and dms in {:?}; this engine looked in {:?}",
                     hello.desktop_path, self.desktop_path,
                 ),
             ));
