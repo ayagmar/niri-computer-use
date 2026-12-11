@@ -26,7 +26,7 @@ Only `desk start` needs them; the rest of the server doesn't.
 
 A desk also needs your systemd user manager: `desk start` runs the desk in a scope of its own with `systemd-run --user --scope`, and `desk stop` stops it with `systemctl --user`. Without a user manager, `desk start` exits 1 with what `systemd-run` said, such as `Failed to connect to user scope bus via local transport: No such file or directory`.
 
-`desk start` also records where your lock state is read, and refuses when there is nowhere: your niri has to run as a logind session (`niri --session`), or Noctalia has to be installed.
+`desk start` also records where your lock state is read, and refuses when there is nowhere: your niri has to run as a logind session (`niri --session`), Noctalia has to be installed, or DankMaterialShell has to be running and answering. A DankMaterialShell installed but not running isn't recorded, and one started after the desk doesn't count for it.
 
 ## Start, list and stop
 
@@ -88,7 +88,7 @@ What the server uses on a desk:
 
 | From the desk | From your session |
 |---|---|
-| niri, its windows, workspaces and outputs | the lock state: the logind session and Noctalia socket `desk start` found |
+| niri, its windows, workspaces and outputs | the lock state: the logind session, Noctalia socket and DankMaterialShell shell `desk start` found |
 | the Wayland display, for screenshots, input and the clipboard | the stop key, read from your niri's config |
 | the session bus and the accessibility bus | notifications (`notify_on_lease`, `confirm_lease`) |
 | the lease, the stop flag and the input-dirty marker | the policy file, the audit log and `systemd-run` |
@@ -112,7 +112,7 @@ A desk's directory is `$XDG_RUNTIME_DIR/ncu-d/<name>/`, and `desk stop` removes 
 
 ## Lock, stop and resume
 
-While your screen is locked, or its lock state is unknown, a desk's server refuses actions with `screen_locked`. It reads your lock state from exactly the sources `desk start` recorded in the desk's `host.json`, whatever its own environment would find. If a recorded source can't be read, the state is unknown, unless the other one says locked. Screenshots, accessible names and window titles follow your lock state the same way they do on your desktop. There is no setting that lets an agent act on a desk while your screen is locked.
+While your screen is locked, or its lock state is unknown, a desk's server refuses actions with `screen_locked`. It reads your lock state from exactly the sources `desk start` recorded in the desk's `host.json`, whatever its own environment would find. If a recorded source can't be read, the state is unknown, unless another one says locked. Screenshots, accessible names and window titles follow your lock state the same way they do on your desktop. There is no setting that lets an agent act on a desk while your screen is locked.
 
 `niri-computer-use stop`, and so your stop key, stops every desk's agent as well as your desktop's: it sets your instance's stop flag and a flag in `$XDG_RUNTIME_DIR/ncu-d/` that every desk's server checks before it admits an action and before each batch of input. `resume` clears both, your instance's first. It never clears a desk's input-dirty marker; `recover --desk <name>` does, for that desk.
 

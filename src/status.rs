@@ -86,7 +86,7 @@ pub(crate) struct Status {
     /// shared engine.
     shared: SharedStatus,
     binaries: BTreeMap<&'static str, bool>,
-    /// Where `loginctl` and `noctalia` were found at startup, for every session alike.
+    /// Where `loginctl`, `noctalia` and `dms` were found at startup, for every session alike.
     desktop_programs: runner::Desktop,
 }
 
@@ -476,7 +476,7 @@ mod tests {
                 "tools": {"profile": "full", "source": null, "error": null},
                 "shared": {"setting": "on", "error": null},
                 "binaries": {"grim": false, "notify-send": false},
-                "desktop_programs": {"search": "", "loginctl": null, "noctalia": null}
+                "desktop_programs": {"search": "", "loginctl": null, "noctalia": null, "dms": null}
             })
         );
     }

@@ -17,13 +17,13 @@ You run more than one niri session as the same user, and the server won't guess 
 
 ## The lease is refused with `screen_locked` while the screen is unlocked
 
-The server acts only when it knows the screen is unlocked, and here it doesn't know. `status` shows `lock.state: unknown` and why under `lock.logind_error`, for example:
+The server acts only when it knows the screen is unlocked, and here it doesn't know. `status` shows `lock.state: unknown` and why under `lock.logind_error`, and under `lock.dms_error` when DankMaterialShell is installed, for example:
 
 ```text
 niri runs without --session, so it sets no logind locked hint
 ```
 
-niri sets logind's lock hint only when it runs as `niri --session`, which is how display managers and `niri-session` start it. Start niri that way, or run Noctalia, which reports the lock state itself. Without either, the server won't act.
+niri sets logind's lock hint only when it runs as `niri --session`, which is how display managers and `niri-session` start it. Start niri that way, or run Noctalia or DankMaterialShell, which report the lock state themselves. Without any of them, the server won't act. DankMaterialShell is found through the files `dms run` writes in `XDG_RUNTIME_DIR`, so start it with `dms run`, as its niri setup does, in the same session as niri.
 
 ## Every action fails with `stopped`
 

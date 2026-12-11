@@ -72,8 +72,8 @@ fn executable(file: &Path) -> bool {
 }
 
 /// The programs that describe the desktop rather than one client, `loginctl` for the lock
-/// state and `noctalia` for the shell, found once at startup in `search`. A client's
-/// `PATH` never decides them, since in shared mode they serve every client.
+/// state, and `noctalia` and `dms` for the shell, found once at startup in `search`. A
+/// client's `PATH` never decides them, since in shared mode they serve every client.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Desktop {
     /// The directories searched, in order, as `find` reads them: absolute and UTF-8, each
@@ -82,6 +82,9 @@ pub(crate) struct Desktop {
     pub(crate) search: String,
     pub(crate) loginctl: Option<PathBuf>,
     pub(crate) noctalia: Option<PathBuf>,
+    /// The `dms` command of DMS, the Dank Material Shell, whose shell is asked for its lock
+    /// state.
+    pub(crate) dms: Option<PathBuf>,
 }
 
 impl Desktop {
@@ -108,6 +111,7 @@ impl Desktop {
         Self {
             loginctl: locate("loginctl"),
             noctalia: locate("noctalia"),
+            dms: locate("dms"),
             search: dirs.join(":"),
         }
     }

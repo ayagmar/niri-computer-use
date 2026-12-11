@@ -3,9 +3,11 @@
 
 use std::time::{Duration, Instant};
 
+use niri_ipc::Action;
 use serde_json::{Value, json};
 
 use crate::client::{CLIENT, Server, WAIT, report, run, tool_error};
+use crate::dms;
 use crate::fixture::{Fixture, eventually, exited, kill, shared_mode};
 use crate::guard::guardian;
 use crate::niri::{Niri, window_on};
@@ -171,6 +173,84 @@ async fn an_unknown_lock_state_refuses_the_lease() {
     let (name, detail) = tool_error(&server.call("acquire_desktop", json!({})).await);
     assert_eq!(name, "screen_locked");
     assert!(detail.contains("unknown"), "{detail}");
+}
+
+/// niri without `--session` sets no logind hint, so DMS's lock screen decides: locked
+/// refuses the lease, unlocked allows it.
+#[tokio::test]
+async fn dms_decides_the_lock_when_logind_cant() {
+    let fixture = Fixture::new("lease-dms");
+    fixture.program("dms", "exit 0");
+    let shell = dms::start(&fixture, dms::LOCKED);
+    let mut niri = Niri::start(&fixture);
+    let mut server = Server::start(&fixture).await;
+    let stream = niri.stream().await;
+    stream.initial(&[window_on(1, Some("a"), 1, true)]);
+    stream.workspaces(1);
+    let lock = server.structured("status").await["lock"].clone();
+    assert_eq!(lock["state"], "locked", "{lock}");
+    assert_eq!(lock["source"], "dms", "{lock}");
+    assert!(lock["logind_error"].is_string(), "{lock}");
+    let (name, _) = tool_error(&server.call("acquire_desktop", json!({})).await);
+    assert_eq!(name, "screen_locked");
+    shell.set(dms::UNLOCKED);
+    server.structured("acquire_desktop").await;
+    let unlocked = server.structured("status").await["lock"].clone();
+    assert_eq!(unlocked["state"], "unlocked", "{unlocked}");
+    assert_eq!(unlocked["source"], "dms", "{unlocked}");
+}
+
+/// DMS installed without a running shell for the display: the state stays unknown, and
+/// `status` says why.
+#[tokio::test]
+async fn a_dms_without_a_shell_leaves_the_lock_unknown() {
+    let fixture = Fixture::new("lease-dms-gone");
+    fixture.program("dms", "exit 0");
+    let mut niri = Niri::start(&fixture);
+    let mut server = Server::start(&fixture).await;
+    let stream = niri.stream().await;
+    stream.initial(&[window_on(1, Some("a"), 1, true)]);
+    stream.workspaces(1);
+    let lock = server.structured("status").await["lock"].clone();
+    assert_eq!(lock["state"], "unknown", "{lock}");
+    let why = lock["dms_error"].as_str().unwrap_or_default();
+    assert!(why.contains("no running DMS shell"), "{lock}");
+    let (name, _) = tool_error(&server.call("acquire_desktop", json!({})).await);
+    assert_eq!(name, "screen_locked");
+}
+
+/// A DMS shell that takes the connection and never answers, under `niri --session`:
+/// logind's answer decides, and `focus` goes out. With the DMS read waiting seconds, every
+/// action failed with `lock_stale`, since a lock read must begin within 250 ms of the
+/// call.
+#[tokio::test]
+async fn a_silent_dms_shell_doesnt_hold_up_actions_logind_answers_for() {
+    let fixture = Fixture::new("lease-dms-silent");
+    fixture.program("dms", "exit 0");
+    fixture.program("loginctl", "echo no");
+    dms::start_silent(&fixture);
+    let backend = fixture.path("run/backend.sock");
+    let mut niri = Niri::listen(&backend);
+    niri.effects(|action| {
+        let Action::FocusWindow { id } = action else {
+            return Vec::new();
+        };
+        vec![json!({"WindowFocusChanged": {"id": id}})]
+    });
+    let _relay = NiriProcess::in_session(&fixture, &backend).await;
+    let mut server = Server::start(&fixture).await;
+    let stream = niri.stream().await;
+    stream.initial(&[
+        window_on(1, Some("a"), 1, true),
+        window_on(2, Some("b"), 1, false),
+    ]);
+    server.structured("acquire_desktop").await;
+    let result = server.call("focus", json!({"window_id": 2})).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let lock = server.structured("status").await["lock"].clone();
+    assert_eq!(lock["source"], "logind", "{lock}");
+    let why = lock["dms_error"].as_str().unwrap_or_default();
+    assert!(why.contains("didn't answer"), "{lock}");
 }
 
 /// niri restarted under a new socket: a server for the new instance has a lease and flags

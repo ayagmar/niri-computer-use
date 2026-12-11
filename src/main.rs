@@ -13,6 +13,7 @@ mod control;
 mod coords;
 mod desks;
 mod discover;
+mod dms;
 mod elements;
 mod engine;
 mod error;
@@ -56,8 +57,8 @@ pub(crate) struct Env {
     /// The compositor instance, resolved once at startup, which names the runtime
     /// directory.
     pub(crate) instance: control::runtime::Instance,
-    /// `loginctl` and `noctalia`, found by `read` and by no other constructor, so a test's
-    /// environment never searches the host's directories.
+    /// `loginctl`, `noctalia` and `dms`, found by `read` and by no other constructor, so
+    /// a test's environment never searches the host's directories.
     pub(crate) desktop: runner::Desktop,
     pub(crate) runtime_dir: Option<PathBuf>,
     pub(crate) wayland_display: Option<OsString>,
@@ -185,9 +186,11 @@ impl Env {
             niri::Socket::at,
         );
         Ok(Self {
-            // A desk has no shell of its own; the host's Noctalia is read for the lock only.
+            // A desk has no shell of its own; the host's Noctalia and DMS are read for the
+            // lock only.
             desktop: runner::Desktop {
                 noctalia: None,
+                dms: None,
                 ..self.desktop
             },
             place: desks::join::Place::Desk(Box::new(joined)),
@@ -824,6 +827,7 @@ mod tests {
             lock: record::LockSources {
                 logind_session: Some("4".to_owned()),
                 noctalia: Some(dir.join("noctalia-wayland-0.sock")),
+                dms: None,
             },
         };
         record::write(&layout.host(), &host).unwrap();
