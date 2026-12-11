@@ -2410,3 +2410,14 @@ Dependabot's three open updates (#92, #93, #94) in one change. The cutoff is 202
 | `taiki-e/install-action` | v2.90.6 | v2.90.8 | 2026-11-21 | `fe3acb53a98b62c772db35de75ce0e4595e7ca8c`, the commit the tag names (`git ls-remote`), in `ci.yml` and `release.yml`. v2.90.9 and later are from 2026-11-25 or newer. |
 
 - No package is added or removed from `Cargo.lock`, and the server's zbus features are unchanged.
+
+## 2026-12-11: serde_json security fix, serde off a yanked release
+
+`cargo deny check` failed on three advisories against `serde_json` 1.0.151 and on `serde`, `serde_core` and `serde_derive` 1.0.229, which are yanked. The cutoff is 2026-12-04, seven days before today.
+
+| Package | From | To | Published | Note |
+|---|---|---|---|---|
+| `serde_json` | 1.0.151 | 1.0.157 | 2026-12-07 | Fixes RUSTSEC-2026-0649 (a `RawValue` deserialized from a `Map` holding more than one JSON value), RUSTSEC-2026-0650 (a stack overflow parsing a `Value` from untrusted input, past the nesting limit) and RUSTSEC-2026-0659 (a non-UTF-8 error message for a `bool` map key). It is newer than the cutoff, allowed as a security fix; 1.0.154, the newest before it, has all three. `Cargo.toml` and `harness/Cargo.toml` now require 1.0.157, so no build resolves an affected release. The server parses JSON from its MCP client, Noctalia and DMS. |
+| `serde`, `serde_core`, `serde_derive` | 1.0.229 | 1.0.228 | 2025-09-27 | 1.0.229 (2026-07-18) is yanked. 1.0.230 (2026-12-08) is too new and fixes nothing security-related, so 1.0.228 is the newest release before the cutoff that isn't yanked. `serde`'s requirement in `Cargo.toml` goes down to 1.0.228 to allow it. `serde_derive` goes back from `syn` 3.0.6 to 2.0.119; both were in `Cargo.lock` already, and `syn` 3 stays for `async-trait`. |
+
+- No package is added or removed from `Cargo.lock`. Cargo also rewrote `tempfile`'s entry to name `getrandom` 0.4.3 instead of 0.3.4, as the 2026-11-04 update did; both are in the lock, and `tempfile` is only an optional dependency no enabled feature uses (`cargo tree -i tempfile` finds nothing).
