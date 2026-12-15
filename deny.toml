@@ -2,7 +2,7 @@
 yanked = "deny"
 unmaintained = "all"
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fix; rmcp 3.11.0 and schemars 1.2.2 depend on it, so dropping our own use wouldn't remove it. Revisit when rmcp drops chrono" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fix. rmcp 3.12.1 enables it by default, including in schemars 1.2.2. Removing it requires changing our timestamps and disabling rmcp's chrono feature" },
 ]
 
 [licenses]
