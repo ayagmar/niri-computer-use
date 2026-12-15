@@ -2417,7 +2417,25 @@ Dependabot's three open updates (#92, #93, #94) in one change. The cutoff is 202
 
 | Package | From | To | Published | Note |
 |---|---|---|---|---|
-| `serde_json` | 1.0.151 | 1.0.157 | 2026-12-07 | Fixes RUSTSEC-2026-0649 (a `RawValue` deserialized from a `Map` holding more than one JSON value), RUSTSEC-2026-0650 (a stack overflow parsing a `Value` from untrusted input, past the nesting limit) and RUSTSEC-2026-0659 (a non-UTF-8 error message for a `bool` map key). It is newer than the cutoff, allowed as a security fix; 1.0.154, the newest before it, has all three. `Cargo.toml` and `harness/Cargo.toml` now require 1.0.157, so no build resolves an affected release. The server parses JSON from its MCP client, Noctalia and DMS. |
+| `serde_json` | 1.0.151 | 1.0.157 | 2026-12-07 | Fixes RUSTSEC-2026-0649 (a `RawValue` deserialized from a `Map` holding more than one JSON value), RUSTSEC-2026-0650 (a stack overflow parsing a `Value` from untrusted input, past the nesting limit) and RUSTSEC-2026-0659 (a non-UTF-8 error message for a `bool` map key). It is newer than the cutoff, allowed as a security fix; 1.0.154, the newest before it, has all three. `Cargo.toml` and `harness/Cargo.toml` now require 1.0.157, so no build resolves an affected release. The server parses JSON from its MCP client and Noctalia. |
 | `serde`, `serde_core`, `serde_derive` | 1.0.229 | 1.0.228 | 2025-09-27 | 1.0.229 (2026-07-18) is yanked. 1.0.230 (2026-12-08) is too new and fixes nothing security-related, so 1.0.228 is the newest release before the cutoff that isn't yanked. `serde`'s requirement in `Cargo.toml` goes down to 1.0.228 to allow it. `serde_derive` goes back from `syn` 3.0.6 to 2.0.119; both were in `Cargo.lock` already, and `syn` 3 stays for `async-trait`. |
 
 - No package is added or removed from `Cargo.lock`. Cargo also rewrote `tempfile`'s entry to name `getrandom` 0.4.3 instead of 0.3.4, as the 2026-11-04 update did; both are in the lock, and `tempfile` is only an optional dependency no enabled feature uses (`cargo tree -i tempfile` finds nothing).
+
+## 2026-12-15: dependency updates
+
+The cutoff is 2026-12-08 at 18:26 UTC. The `serde_json` update in #111 is already in the fix above. `serde` 1.0.230 was published at 22:29 UTC that day, four hours after the cutoff.
+
+| Package or action | From | To | Published | Note |
+|---|---|---|---|---|
+| `rmcp`, `rmcp-macros` | 3.11.0 | 3.12.1 | 2026-12-02 | The server now tolerates a client notification during startup. The lock file in #109 picked `rmcp-macros` 3.14.0 (2026-12-14), which calls `reject_cursor`, a function `rmcp` 3.12.1 doesn't have. |
+| `toml` | 1.2.2 | 1.2.3 | 2026-11-25 | `toml_parser` 1.1.7, published the same day, applies the recursion limit to keys. |
+| `zbus`, `zbus_macros` | 6.5.0 | 6.6.0 | 2026-11-30 | `zbus_utils` moves to 6.2.0 from the same day. No change to the features the server or tests use. |
+| `@astrojs/starlight` | 0.43.1 | 0.43.2 | 2026-11-26 | Docs site. |
+| `astro` | 7.4.13 | 7.4.14 | 2026-12-01 | The site lock file includes Vite 8.4.2 (2026-12-08) and its optional Windows dependency `napi-windows-process-start-time` 0.1.0 (2026-11-13). |
+| `@fontsource-variable/jetbrains-mono` | 5.3.0 | 5.3.1 | 2026-12-06 | Docs site. |
+| `taiki-e/install-action` | v2.90.8 | v2.90.17 | 2026-12-08 | `9f78f439ff4ba5688fff80825994fe9316579347` in CI and release builds. v2.90.17 passed the seven-day mark after #108 proposed v2.90.16. |
+| `actions/setup-node` | v7.1.0 | v7.2.0 | 2026-12-02 | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` in CI and Pages. |
+| `nixpkgs` | `2786a2a` | `c555305` | 2026-12-02 | The last `nixos-unstable` push before the cutoff. The next was on 2026-12-09. |
+
+`rmcp` now uses `jiff`. `Cargo.lock` adds `jiff`, `jiff-core` and `jiff-static` 1.1.0 (2026-12-02), since 1.1.1 came out on 2026-12-09. It also adds `portable-atomic` 1.15.0 (2026-08-09) and `portable-atomic-util` 0.2.8 (2026-09-04) through `jiff`. `chrono` is now optional in `rmcp` but still on by default, including in `schemars`. The server also uses it for timestamps, so the existing advisory exception still applies.
