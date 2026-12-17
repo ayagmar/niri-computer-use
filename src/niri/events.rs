@@ -36,14 +36,21 @@ const DEADLINE: Duration = Duration::from_secs(2);
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// Parse failures before the stream stops. Ordinary disconnects don't count.
 const PARSE_FAILURES: u32 = 2;
-/// The kinds of event the server never reads: only niri-ipc's `casts` state takes them,
-/// which nothing reads, and the waiters see no change in them. They are dropped before
-/// parsing, so one that doesn't parse, such as a cast of a kind added after the pinned
-/// niri-ipc, doesn't end the stream. All of them are dropped, not only those that don't
-/// parse: niri-ipc's reducer panics on a `CastStopped` whose cast it never saw. Any other
-/// kind, including one niri adds later, still ends the stream when it doesn't parse, since
-/// the state or a waiter may depend on it.
-const IGNORED: [&str; 3] = ["CastsChanged", "CastStartedOrChanged", "CastStopped"];
+/// The kinds of event the server never reads: only niri-ipc's `casts` state takes the
+/// screencast events, which nothing reads, and niri `main` after 26.04 sends
+/// `TouchpadToggled` on connect and whenever the touchpad is toggled, which the server
+/// never reads either. The waiters see no change in any of them. They are dropped before
+/// parsing, so one that doesn't parse, such as a cast of a kind or an event added after
+/// the pinned niri-ipc, doesn't end the stream. All of the screencast events are dropped,
+/// not only those that don't parse: niri-ipc's reducer panics on a `CastStopped` whose
+/// cast it never saw. Any other kind, including one niri adds later, still ends the
+/// stream when it doesn't parse, since the state or a waiter may depend on it.
+const IGNORED: [&str; 4] = [
+    "CastsChanged",
+    "CastStartedOrChanged",
+    "CastStopped",
+    "TouchpadToggled",
+];
 /// What a pixel aim's refusal says moved when a connection after the first got niri's
 /// initial state (`Replica::shifted`).
 const RECONNECTED: &str =
@@ -1041,6 +1048,9 @@ mod tests {
     const CAST_OF_UNKNOWN_KIND: &str = "{\"CastsChanged\":{\"casts\":[{\"stream_id\":3,\"session_id\":1,\"kind\":\"ExtImageCopyCapture\",\"target\":{\"Output\":{\"name\":\"winit\"}},\"is_dynamic_target\":false,\"is_active\":true,\"pid\":40,\"pw_node_id\":null}]}}\n";
     /// The end of that cast, which parses, though no start of it was applied.
     const CAST_STOPPED: &str = "{\"CastStopped\":{\"stream_id\":3}}\n";
+    /// Sent by niri `main` after 26.04 on connect and when the touchpad is toggled;
+    /// niri-ipc 26.4.0 doesn't have this event variant.
+    const TOUCHPAD_TOGGLED: &str = "{\"TouchpadToggled\":{\"on\":true}}\n";
     /// The close of a window niri never reported, which niri-ipc's reducer panics on.
     const CLOSED_UNKNOWN: &str = "{\"WindowClosed\":{\"id\":42}}\n";
     const UNPARSABLE_WINDOWS: &str = "{\"WindowsChanged\":{\"windows\":[{\"id\":\"nine\"}]}}\n";
@@ -1163,6 +1173,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(parse(TOUCHPAD_TOGGLED).unwrap().is_none());
         assert_eq!(parse(UNPARSABLE_WINDOWS).unwrap_err(), "WindowsChanged");
         // The kind is the object's only key, as niri writes it.
         let two_keys = "{\"CastStopped\":{},\"WindowClosed\":{}}";
@@ -1281,6 +1292,33 @@ mod tests {
             .await;
         assert!(events.desktop().await.is_ok());
         niri.send(&[CAST_OF_UNKNOWN_KIND, CAST_STOPPED, OPENED])
+            .await;
+        let mut connection = events.connection.clone();
+        tokio::time::timeout(
+            WAIT,
+            connection.wait_for(|current| {
+                matches!(current, Connection::Connected(replica)
+                    if replica.state.windows.windows.contains_key(&11))
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(events.state(), StreamState::Connected);
+        assert_eq!(events.connection(), Some(1));
+    }
+
+    // niri `main` after 26.04 sends `TouchpadToggled` in each connection's initial burst
+    // and whenever the touchpad is toggled, which twice stopped the stream on connect.
+    #[tokio::test(start_paused = true)]
+    async fn touchpad_toggled_keeps_the_stream_and_later_windows_apply() {
+        let (client, mut niri) = Niri::pair();
+        let events = stream_retrying_after(vec![client], NO_RETRY);
+        niri.expect_request().await;
+        niri.send(&[HANDLED, WORKSPACES, WINDOWS, OVERVIEW, TOUCHPAD_TOGGLED])
+            .await;
+        assert!(events.desktop().await.is_ok());
+        niri.send(&["{\"TouchpadToggled\":{\"on\":false}}\n", OPENED])
             .await;
         let mut connection = events.connection.clone();
         tokio::time::timeout(
