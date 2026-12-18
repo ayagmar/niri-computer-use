@@ -2439,3 +2439,10 @@ The cutoff is 2026-12-08 at 18:26 UTC. The `serde_json` update in #111 is alread
 | `nixpkgs` | `2786a2a` | `c555305` | 2026-12-02 | The last `nixos-unstable` push before the cutoff. The next was on 2026-12-09. |
 
 `rmcp` now uses `jiff`. `Cargo.lock` adds `jiff`, `jiff-core` and `jiff-static` 1.1.0 (2026-12-02), since 1.1.1 came out on 2026-12-09. It also adds `portable-atomic` 1.15.0 (2026-08-09) and `portable-atomic-util` 0.2.8 (2026-09-04) through `jiff`. `chrono` is now optional in `rmcp` but still on by default, including in `schemars`. The server also uses it for timestamps, so the existing advisory exception still applies.
+
+## 2026-12-17: TouchpadToggled events are dropped unread
+
+- niri built from `main` after 26.04 adds `Event::TouchpadToggled { on: bool }` and sends it in every new event stream's initial burst as well as whenever the touchpad is toggled. `niri-ipc` 26.4.0 has no such variant, so the server hit two parse failures on startup and stopped its event stream (`schema_incompatible`), leaving `desktop_state` failing with `upstream_error` and acting tools read-only.
+- The server never reads touchpad state and no waiter depends on it, so `TouchpadToggled` is added to `events::IGNORED` alongside the three screencast event kinds and dropped before parsing. Older niri releases never emit it, and unknown events of any other kind still count toward stopping the stream.
+- Tests: unit tests in `niri::events` check that `parse` drops `TouchpadToggled` and that a stream receiving `TouchpadToggled` in its initial burst and again before a `WindowOpenedOrChanged` stays on its first connection and applies the window event.
+- No dependency was added.
