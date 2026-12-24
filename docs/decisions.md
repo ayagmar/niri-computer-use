@@ -2460,3 +2460,21 @@ The cutoff is 2026-12-08 at 18:26 UTC. The `serde_json` update in #111 is alread
 - The server never reads touchpad state and no waiter depends on it, so `TouchpadToggled` is added to `events::IGNORED` alongside the three screencast event kinds and dropped before parsing. Older niri releases never emit it, and unknown events of any other kind still count toward stopping the stream.
 - Tests: unit tests in `niri::events` check that `parse` drops `TouchpadToggled` and that a stream receiving `TouchpadToggled` in its initial burst and again before a `WindowOpenedOrChanged` stays on its first connection and applies the window event.
 - No dependency was added.
+
+## 2026-12-24: dependency updates
+
+The cutoff is 2026-12-17 at 00:16 UTC. Four of the Dependabot PRs were behind it: `install-action` in #118, `rmcp` in #123, `astro` in #124 and `nixpkgs` in #125 all had a newer release or push that was already seven days old.
+
+| Package or action | From | To | Published | Note |
+|---|---|---|---|---|
+| `rmcp`, `rmcp-macros` | 3.12.1 | 3.15.0 | 2026-12-15 | The lock file in #123 paired `rmcp` 3.14.0 with `rmcp-macros` 3.16.0 (2026-12-17), which is after the cutoff. From 3.15.0 `rmcp` requires the same version of `rmcp-macros`, so the two can't drift apart again. |
+| `serde`, `serde_core`, `serde_derive` | 1.0.228 | 1.0.230 | 2026-12-08 | 1.0.229 was yanked. `serde_derive` moves to `syn` 3.0.6, which was already in the lock file. |
+| `tokio` | 1.54.1 | 1.54.2 | 2026-12-11 | 1.55.0 came out on 2026-12-20. |
+| `chrono` | 0.4.45 | 0.4.46 | 2026-12-10 | The advisory exception still applies: `rmcp` 3.15.0 enables `chrono` by default. |
+| `astro` | 7.4.14 | 7.5.2 | 2026-12-15 | Docs site. The lock file was resolved with `npm install --before=2026-12-17T00:00:00Z`, so no transitive package is newer than the cutoff. |
+| `@astrojs/starlight` | 0.43.2 | 0.43.3 | 2026-12-11 | Docs site. |
+| `taiki-e/install-action` | v2.90.17 | v2.91.3 | 2026-12-16 | `501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c` in CI and release builds. |
+| `cachix/install-nix-action` | v32.1.0 | v32.1.1 | 2026-12-14 | `f0447bf06aa65bf41cbcb8dc59be1676534b620c` in CI. |
+| `nixpkgs` | `c555305` | `0e38b80` | 2026-12-16 | The last `nixos-unstable` push before the cutoff. The next was on 2026-12-17 at 15:40 UTC. |
+
+Clippy's `significant_drop_tightening` failed on #123 in `bridge/unavailable.rs`, where the running session was kept in a variable of its own. It is now used in one expression, with the same behavior.

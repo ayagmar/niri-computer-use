@@ -38,11 +38,10 @@ impl Unavailable {
     pub(crate) async fn run(self) -> Result<(), String> {
         let (input, _gone) = Incoming::new(tokio::io::stdin());
         let log = self.log.clone();
-        let service = self
+        let served = self
             .serve((input, tokio::io::stdout()))
             .await
-            .map_err(|error| format!("start MCP session: {error}"))?;
-        let served = service
+            .map_err(|error| format!("start MCP session: {error}"))?
             .waiting()
             .await
             .map(drop)
