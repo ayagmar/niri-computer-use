@@ -3,9 +3,13 @@
 
 use std::time::{Duration, Instant};
 
+use niri_ipc::Action;
 use serde_json::{Value, json};
 
+use crate::atspi;
 use crate::client::{CLIENT, Server, WAIT, report, run, tool_error};
+use crate::dms;
+use crate::elements::{WINDOW, app_window, objects, workspace};
 use crate::fixture::{Fixture, eventually, exited, kill, shared_mode};
 use crate::guard::guardian;
 use crate::niri::{Niri, window_on};
@@ -171,6 +175,148 @@ async fn an_unknown_lock_state_refuses_the_lease() {
     let (name, detail) = tool_error(&server.call("acquire_desktop", json!({})).await);
     assert_eq!(name, "screen_locked");
     assert!(detail.contains("unknown"), "{detail}");
+}
+
+/// Makes `niri` focus the window a `FocusWindow` names, and say so.
+fn moves_focus(niri: &Niri) {
+    niri.effects(|action| {
+        let Action::FocusWindow { id } = action else {
+            return Vec::new();
+        };
+        vec![json!({"WindowFocusChanged": {"id": id}})]
+    });
+}
+
+/// niri without `--session` sets no logind hint, so DMS's lock screen decides: locked
+/// refuses the lease, unlocked allows it, and locked again refuses the holder's next action.
+#[tokio::test]
+async fn dms_decides_the_lock_when_logind_cant() {
+    let fixture = Fixture::new("lease-dms");
+    fixture.program("dms", "exit 0");
+    let shell = dms::start(&fixture, dms::LOCKED);
+    let mut niri = Niri::start(&fixture);
+    let mut server = Server::start(&fixture).await;
+    let stream = niri.stream().await;
+    stream.initial(&[window_on(1, Some("a"), 1, true)]);
+    stream.workspaces(1);
+    let lock = server.structured("status").await["lock"].clone();
+    assert_eq!(lock["state"], "locked", "{lock}");
+    assert_eq!(lock["source"], "dms", "{lock}");
+    assert!(lock["logind_error"].is_string(), "{lock}");
+    let (name, _) = tool_error(&server.call("acquire_desktop", json!({})).await);
+    assert_eq!(name, "screen_locked");
+    shell.set(dms::UNLOCKED);
+    server.structured("acquire_desktop").await;
+    let unlocked = server.structured("status").await["lock"].clone();
+    assert_eq!(unlocked["state"], "unlocked", "{unlocked}");
+    assert_eq!(unlocked["source"], "dms", "{unlocked}");
+    shell.set(dms::LOCKED);
+    let refused = server.call("focus", json!({"window_id": 1})).await;
+    assert_eq!(tool_error(&refused).0, "screen_locked", "{refused}");
+    assert!(!niri.sent_action());
+}
+
+/// DMS is the only source and answers every read 300 ms late, saying unlocked. That is too
+/// late to act on, but the screen isn't locked: `lock_stale` has the agent try once more,
+/// where `screen_locked` has it stop. Once DMS answers in time again, the retry goes out.
+#[tokio::test]
+async fn a_slow_dms_shell_is_a_stale_lock_not_a_locked_screen() {
+    let fixture = Fixture::new("lease-dms-slow");
+    fixture.program("dms", "exit 0");
+    let shell = dms::start(&fixture, dms::UNLOCKED);
+    let mut niri = Niri::start(&fixture);
+    moves_focus(&niri);
+    let mut server = Server::start(&fixture).await;
+    let stream = niri.stream().await;
+    stream.initial(&[
+        window_on(1, Some("a"), 1, true),
+        window_on(2, Some("b"), 1, false),
+    ]);
+    server.structured("acquire_desktop").await;
+    let focus = json!({"window_id": 2});
+    shell.delay(Duration::from_millis(300));
+    let (name, detail) = tool_error(&server.call("focus", focus.clone()).await);
+    assert_eq!(name, "lock_stale", "{detail}");
+    assert!(!niri.sent_action());
+    shell.delay(Duration::ZERO);
+    let retried = server.call("focus", focus).await;
+    assert_eq!(retried["isError"], false, "{retried}");
+}
+
+/// DMS installed without a running shell for the display: the state stays unknown, and
+/// `status` says why.
+#[tokio::test]
+async fn a_dms_without_a_shell_leaves_the_lock_unknown() {
+    let fixture = Fixture::new("lease-dms-gone");
+    fixture.program("dms", "exit 0");
+    let mut niri = Niri::start(&fixture);
+    let mut server = Server::start(&fixture).await;
+    let stream = niri.stream().await;
+    stream.initial(&[window_on(1, Some("a"), 1, true)]);
+    stream.workspaces(1);
+    let lock = server.structured("status").await["lock"].clone();
+    assert_eq!(lock["state"], "unknown", "{lock}");
+    let why = lock["dms_error"].as_str().unwrap_or_default();
+    assert!(why.contains("no running DMS shell"), "{lock}");
+    let (name, _) = tool_error(&server.call("acquire_desktop", json!({})).await);
+    assert_eq!(name, "screen_locked");
+}
+
+/// A stale instance without a start time names a PID since reused by the unlocked
+/// shell of a different display. Its answer must never grant this display's lease.
+#[tokio::test]
+async fn a_reused_dms_pid_cannot_unlock_another_display() {
+    let fixture = Fixture::new("lease-dms-pid");
+    fixture.program("dms", "exit 0");
+    dms::start_with_reused_pid(&fixture);
+    let mut niri = Niri::start(&fixture);
+    let mut server = Server::start(&fixture).await;
+    let stream = niri.stream().await;
+    stream.initial(&[window_on(1, Some("a"), 1, true)]);
+    stream.workspaces(1);
+    let lock = server.structured("status").await["lock"].clone();
+    assert_eq!(lock["state"], "unknown", "{lock}");
+    let (name, _) = tool_error(&server.call("acquire_desktop", json!({})).await);
+    assert_eq!(name, "screen_locked");
+}
+
+/// A DMS shell that takes the connection and never answers, under `niri --session`:
+/// logind's answer decides, and actions go out. `activate_element` has the least time for
+/// it: its last checks read the lock twice and must end within 250 ms, and the app takes 60
+/// of them. With DMS waited for 100 ms each time it was `element_busy`, and with seconds
+/// every action was `lock_stale`.
+#[tokio::test]
+async fn a_silent_dms_shell_doesnt_hold_up_actions_logind_answers_for() {
+    let mut fixture = Fixture::new("lease-dms-silent");
+    fixture.program("dms", "exit 0");
+    fixture.program("loginctl", "echo no");
+    dms::start_silent(&fixture);
+    let (_bus, app) = atspi::start(&mut fixture, &["/frame"], objects()).await;
+    let backend = fixture.path("run/backend.sock");
+    let mut niri = Niri::listen(&backend);
+    moves_focus(&niri);
+    let windows = [app_window(WINDOW, false), window_on(2, Some("b"), 1, true)];
+    niri.set_windows(&windows, &[workspace()]);
+    let _relay = NiriProcess::in_session(&fixture, &backend).await;
+    let mut server = Server::start(&fixture).await;
+    let stream = niri.stream().await;
+    stream.initial(&windows);
+    server.structured("acquire_desktop").await;
+    let focused = server.call("focus", json!({"window_id": WINDOW})).await;
+    assert_eq!(focused["isError"], false, "{focused}");
+    let lock = server.structured("status").await["lock"].clone();
+    assert_eq!(lock["source"], "logind", "{lock}");
+    let why = lock["dms_error"].as_str().unwrap_or_default();
+    assert!(why.contains("didn't answer"), "{lock}");
+
+    let listing = json!({"window_id": WINDOW, "role": "button", "format": "json"});
+    let listed = server.structured_with("elements", listing).await;
+    let button = listed["elements"][0]["element_ref"].clone();
+    app.slow_on("GetRole", "/button", Duration::from_millis(60));
+    let activate = json!({"element": button, "expect": {"window_id": WINDOW}});
+    let activated = server.call("activate_element", activate).await;
+    assert_eq!(activated["isError"], false, "{activated}");
+    assert_eq!(app.calls("DoAction"), 1);
 }
 
 /// niri restarted under a new socket: a server for the new instance has a lease and flags

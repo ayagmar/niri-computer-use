@@ -264,7 +264,7 @@ async fn the_first_clients_path_decides_nothing_for_the_desktop() {
     let (_, _, stderr) = elsewhere.stop().await;
     assert!(
         stderr.contains(
-            "refused this client (session_mismatch): the bridge looks for loginctl and noctalia in"
+            "refused this client (session_mismatch): the bridge looks for loginctl, noctalia and dms in"
         ),
         "{stderr}"
     );

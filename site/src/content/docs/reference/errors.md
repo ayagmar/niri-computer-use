@@ -27,9 +27,9 @@ An agent should stop and tell you when it gets one of these. Calling the action 
 
 ### `screen_locked`
 
-**Cause:** the screen is locked, or neither logind nor Noctalia can say that it isn't. `status` shows `lock.state` and, under `lock.logind_error`, why logind couldn't answer. `screenshot`, `elements` and `wait_for` give it only while the screen is known to be locked, or when it locked during the call.
+**Cause:** the screen is locked, or none of logind, Noctalia and DankMaterialShell can say that it isn't. `status` shows `lock.state` and, under `lock.logind_error` and `lock.dms_error`, why logind and DankMaterialShell couldn't answer. `screenshot`, `elements` and `wait_for` give it only while the screen is known to be locked, or when it locked during the call.
 
-**What to do:** unlock the screen. If it is unlocked and `lock.state` is `unknown`, run niri as `niri --session` or run Noctalia; see [Troubleshooting](../troubleshooting/#the-lease-is-refused-with-screen_locked-while-the-screen-is-unlocked).
+**What to do:** unlock the screen. If it is unlocked and `lock.state` is `unknown`, run niri as `niri --session`, or run Noctalia or DankMaterialShell; see [Troubleshooting](../troubleshooting/#the-lease-is-refused-with-screen_locked-while-the-screen-is-unlocked).
 
 ### `lock_stale`
 
@@ -187,7 +187,7 @@ With `may_have_sent: true`, part of a `key` or `type_text` call went out before 
 
 ### `element_busy`
 
-**Cause:** `activate_element` or `set_element_text` checks everything again right before its call, and every answer it relies on must be at most 250 ms old when the call goes out. The app, niri or Noctalia answered so slowly that the checks took longer than that twice in a row. Nothing was sent.
+**Cause:** `activate_element` or `set_element_text` checks everything again right before its call, and every answer it relies on must be at most 250 ms old when the call goes out. The app, niri, Noctalia or DankMaterialShell answered so slowly that the checks took longer than that twice in a row. Nothing was sent.
 
 **What to do:** the app or the desktop is busy. Take a screenshot to see what it is doing, then try once more; if it stays busy, use the pointer or the keyboard, or ask the user.
 
@@ -223,7 +223,7 @@ These mean niri, a program or Noctalia didn't answer as expected. Report the nam
 
 **Cause:** Noctalia is installed but didn't answer on its socket within two seconds, usually because it isn't running.
 
-**What to do:** start Noctalia, or ignore the shell tools. Without Noctalia running, the lock state relies on logind alone.
+**What to do:** start Noctalia, or ignore the shell tools. Without Noctalia running, the lock state relies on logind and DankMaterialShell.
 
 ## Shared mode
 

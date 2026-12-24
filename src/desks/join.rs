@@ -239,6 +239,10 @@ mod tests {
             lock: record::LockSources {
                 logind_session: Some("4".to_owned()),
                 noctalia: Some(host.join("noctalia-wayland-9.sock")),
+                dms: Some(crate::dms::Session {
+                    runtime_dir: host.clone(),
+                    wayland_display: "wayland-9".to_owned(),
+                }),
             },
         };
         record::write(&layout.host(), &host_record).unwrap();

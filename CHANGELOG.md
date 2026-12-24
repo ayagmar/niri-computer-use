@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Added
+
+- DankMaterialShell 2.1 or later is a lock source. With `dms` installed, the server asks the DMS shell serving its display for `lock status` over Quickshell's IPC socket, beside logind and Noctalia, and a locked answer wins. A niri started without `--session` can now be driven under DMS, where every action was refused with `screen_locked`. `status` reports `lock.source: dms` and, when DMS can't answer, `lock.dms_error`. With a custom lock command set in DMS, its answer counts only when it says locked. Once logind has answered, a DMS shell still silent after 20 ms counts as no answer, so a stuck shell doesn't hold up actions. `desk start` records the host's DMS in `host.json` when its shell answers then, and the desk reads it too; a DMS installed but not running isn't recorded, and one that goes away later doesn't stop a desk logind answers for.
+
 ### Fixed
 
 - `TouchpadToggled` events no longer stop the event stream. niri built from `main` after 26.04 sends `TouchpadToggled` in the initial event burst on connect (and whenever the touchpad is toggled), a variant `niri-ipc` 26.4.0 doesn't have, which left `niri.event_stream` at `schema_incompatible` right after startup. The server now drops `TouchpadToggled` unread alongside screencast events, as it never reads touchpad state.

@@ -212,10 +212,10 @@ The server reads these once, at startup. When `XDG_RUNTIME_DIR`, `NIRI_SOCKET` o
 |---|---|
 | `NIRI_SOCKET` | niri's IPC socket. With every symlink resolved, it also names the niri instance that the lease, the stop flag and the input-dirty marker belong to: they are in `niri-computer-use/<instance>/` beside the socket, where `<instance>` is its file name without `.sock`. A socket with a hard link, which would be another name for the same niri, gets no lease by any name |
 | `XDG_RUNTIME_DIR` | finding niri's socket, the display and the session bus |
-| `WAYLAND_DISPLAY` | everything that reaches the display: input, screenshots, pasting, `clipboard_read`, and finding Noctalia's socket |
+| `WAYLAND_DISPLAY` | everything that reaches the display: input, screenshots, pasting, `clipboard_read`, and finding Noctalia's socket and DankMaterialShell's shell |
 | `DBUS_SESSION_BUS_ADDRESS` | finding the accessibility bus for `elements`; without it, `$XDG_RUNTIME_DIR/bus` |
 | `PATH` | `grim`, with [`confirm_lease`](#confirm_lease) `notify-send`, and a desktop entry's `TryExec`, for this client's calls |
-| `NIRI_COMPUTER_USE_DESKTOP_PATH` | where to look for `loginctl` and `noctalia`, as a `PATH`-style list of absolute directories; unset or empty looks in `/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin`. Only absolute directories count, each once, and a trailing slash makes no difference. In [shared](#shared) mode, a client that sets other directories than the engine's, or the same ones in another order, is served standalone |
+| `NIRI_COMPUTER_USE_DESKTOP_PATH` | where to look for `loginctl`, `noctalia` and `dms`, as a `PATH`-style list of absolute directories; unset or empty looks in `/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin`. Only absolute directories count, each once, and a trailing slash makes no difference. In [shared](#shared) mode, a client that sets other directories than the engine's, or the same ones in another order, is served standalone |
 | `XDG_CONFIG_HOME`, else `HOME` | the policy file |
 | `XDG_STATE_HOME`, else `HOME` | the audit log |
 | `HOME` | a `capture_dir` that starts with `~/`, and the default one |
