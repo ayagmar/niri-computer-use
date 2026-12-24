@@ -7,11 +7,11 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - `TouchpadToggled` events no longer stop the event stream. niri built from `main` after 26.04 sends `TouchpadToggled` in the initial event burst on connect (and whenever the touchpad is toggled), a variant `niri-ipc` 26.4.0 doesn't have, which left `niri.event_stream` at `schema_incompatible` right after startup. The server now drops `TouchpadToggled` unread alongside screencast events, as it never reads touchpad state.
-- `serde_json` 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and `serde` 1.0.228 in place of the yanked 1.0.229.
+- `serde_json` 1.0.157, which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and `serde` 1.0.230 in place of the yanked 1.0.229.
 
 ### Changed
 
-- rmcp 3.12.1, zbus 6.6.0 and toml 1.2.3. The docs site uses Astro 7.4.14 and Starlight 0.43.2.
+- rmcp 3.15.0, zbus 6.6.0 and toml 1.2.3. The docs site uses Astro 7.5.2 and Starlight 0.43.3.
 
 ## 0.2.2 - 2026-12-04
 
