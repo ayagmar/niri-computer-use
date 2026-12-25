@@ -681,6 +681,11 @@ struct Offered<'a> {
 /// Activates the Safe button's action `requested` while it has `offered`. Returns the
 /// result and the indices `DoAction` was asked for.
 async fn activated_with(test: &str, offered: &Offered<'_>, requested: &str) -> (Value, Vec<i32>) {
+    activated(test, offered, json!({"action": requested})).await
+}
+
+/// `activated_with`, with `arguments` besides the element and `expect`.
+async fn activated(test: &str, offered: &Offered<'_>, mut arguments: Value) -> (Value, Vec<i32>) {
     let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
     let mut objects = objects();
     objects[2].1.actions = names(offered.actions);
@@ -689,9 +694,8 @@ async fn activated_with(test: &str, offered: &Offered<'_>, requested: &str) -> (
     let windows = [app_window(WINDOW, true)];
     let mut desk = Desk::start_with(test, &["/frame"], objects, &windows).await;
     let button = desk.element("Safe").await;
-    let arguments = json!({
-        "element": button, "action": requested, "expect": {"window_id": WINDOW}
-    });
+    arguments["element"] = json!(button);
+    arguments["expect"] = json!({"window_id": WINDOW});
     let result = desk.server.call("activate_element", arguments).await;
     (result, desk.mock.done())
 }
@@ -739,6 +743,49 @@ async fn an_action_runs_at_the_index_the_app_names_it_at() {
         assert_eq!(report(&result)["accepted"], true, "{tag}: {result}");
         assert_eq!(done, [index], "{tag}: {result}");
     }
+}
+
+// On a translated desktop GTK 4 lists `Klicken` and gives `click` only by `GetName`, so the
+// default is found by the app's own names, and still runs at the index of the listed one.
+#[tokio::test]
+async fn the_default_action_is_found_behind_a_translated_name() {
+    let button = Offered {
+        actions: &["click"],
+        listed: &["Klicken"],
+        localized: Some(&["Klicken"]),
+    };
+    let filtered = Offered {
+        actions: &["disabled", "menu.popup", "press"],
+        listed: &["Menü", "Drücken"],
+        localized: Some(&["disabled", "Menü", "Drücken"]),
+    };
+    for (tag, offered, kind, place, index) in [
+        ("button", button, "click", 0, 0),
+        ("filtered", filtered, "press", 1, 2),
+    ] {
+        let test = format!("action-default-{tag}");
+        let (result, done) = activated(&test, &offered, json!({})).await;
+        let action = &report(&result)["element"]["action"];
+        assert_eq!(*action, json!({"kind": kind, "index": place}), "{result}");
+        assert_eq!(done, [index], "{tag}: {result}");
+    }
+}
+
+// A translated name whose own name is no default's still has to be asked for by name.
+#[tokio::test]
+async fn a_translated_action_that_is_no_default_is_never_run_unasked() {
+    let offered = Offered {
+        actions: &["menu.popup"],
+        listed: &["Menü"],
+        localized: Some(&["Menü"]),
+    };
+    let (result, done) = activated("action-default-none", &offered, json!({})).await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        result.to_string().contains("name one in `action`"),
+        "{result}"
+    );
+    assert_eq!(done, Vec::<i32>::new(), "{result}");
 }
 
 // When no single index has the listed name, which action `DoAction` would run isn't known:
