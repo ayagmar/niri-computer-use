@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- `activate_element` without an `action` finds the default action on a translated desktop. GTK 4 lists its button's `click` as `Klicken` or `Tıkla`, so the call was refused as an argument mistake unless the agent named the action. The server now asks the app for the actions' own names when none it lists is a default.
+
 ## 0.2.3 - 2026-12-24
 
 ### Added
