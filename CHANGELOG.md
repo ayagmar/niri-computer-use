@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- zbus 6.9.0, which fixes RUSTSEC-2026-0724: on a bus run by dbus-broker, or by dbus-daemon before 1.13, any program could cut the server's D-Bus connection with one message whose header has an unknown field.
+
 ## 0.2.3 - 2026-12-24
 
 ### Added
