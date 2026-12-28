@@ -1486,6 +1486,7 @@ impl Server {
         flag(&mut logged, "screenshot", args.screenshot);
         flag(&mut logged, "element_changes", args.element_changes);
         let times = actions::GateTimes::default();
+        let chose = OnceLock::new();
         let work = async {
             let input = self.engine.input(&self.session)?;
             let element = self.engine.element(&self.session, &args.element)?;
@@ -1495,12 +1496,12 @@ impl Server {
                 recheck: &self.engine.recheck(&self.session),
                 times: &times,
             };
-            actions::activate(input, &element, args.action.as_deref(), gate).await
+            actions::activate(input, &element, args.action.as_deref(), gate, &chose).await
         };
         let asked = Asked {
             tool: "activate_element",
             logged,
-            later: Some(Later::Gate(&times)),
+            later: Some(Later::Activation(&times, &chose)),
             report: Report {
                 shoot: args.screenshot,
                 elements: args
@@ -1910,6 +1911,9 @@ impl Server {
             .live()
             .cue(label, tool, call.ts(), logged.clone());
         let logged = move || match later {
+            Some(Later::Activation(gate, chose)) => {
+                gate.logged(actions::chosen_logged(logged, chose.get()))
+            }
             Some(Later::Gate(gate)) => gate.logged(logged),
             Some(Later::Noctalia(named)) => audit::noctalia_named(logged, named.get()),
             Some(Later::Entry(entry)) => audit::desktop_entry(logged, entry.get()),
@@ -2100,7 +2104,9 @@ struct Asked<'a> {
 
 /// What a call learns while it runs that the audit log adds to its arguments.
 enum Later<'a> {
-    /// An element action's last gate times.
+    /// `activate_element`'s last gate times, and the action it chose.
+    Activation(&'a actions::GateTimes, &'a OnceLock<actions::Chosen>),
+    /// `set_element_text`'s last gate times.
     Gate(&'a actions::GateTimes),
     /// What Noctalia's lists name of a `noctalia` call, once it passed the gate.
     Noctalia(&'a OnceLock<noctalia::Named>),

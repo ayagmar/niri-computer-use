@@ -103,7 +103,7 @@ They don't need a screenshot, and they work on elements with no `layout_box`, su
 |---|---|
 | `element` (required) | an `element_ref` listed under this lease |
 | `expect` (required) | the element's window |
-| `action` | one of the element's `actions`; default: its first of `click`, `press`, `activate` or `toggle`, in any case |
+| `action` | one of the element's `actions`; default: its first of `click`, `press`, `activate` or `toggle`, in any case, also when the app lists them translated |
 | `screenshot` | with `true`, a screenshot taken once the screen stopped changing |
 | `element_changes` | default false; with true, [element changes](#element-changes) for the element's window |
 

@@ -2479,6 +2479,15 @@ The cutoff is 2026-12-17 at 00:16 UTC. Four of the Dependabot PRs were behind it
 
 Clippy's `significant_drop_tightening` failed on #123 in `bridge/unavailable.rs`, where the running session was kept in a variable of its own. It is now used in one expression, with the same behavior.
 
+## 2026-12-25: the default action on a translated desktop
+
+- `activate_element` without `action` was refused on a translated desktop: zenity's GTK 4 button on a Turkish one lists `Tıkla`, which is none of click, press, activate or toggle. `GetName` gives `click` there. When no listed name is a default, the server now asks for the names of all the element's actions and takes the first listed one whose own name is a default. `canonical` still finds its index by the listed name, so the last gate is unchanged.
+- The names are asked for only then, on the one element acted on, so a listing costs nothing more and an untranslated desktop sends no extra call.
+- Taking an element's only action as its default was the other option. It would run an action whose kind isn't known, such as a menu.
+- The audit log's `action` and `action_index` are written from the listed names before the call runs, so such a call logged both as null. They are now filled in from the action the call chose once it is done, the way `gate` is added.
+- A name the app lists empty is skipped. The server fills it from `GetName`, so a default's would have been taken already, and looked up among the translated names it can be another action's: the call then ran one action and reported another.
+- The element must still list the same actions as when `elements` listed them, or it is `element_stale`. Taking a default from a changed list could run another one than was listed first.
+
 ## 2026-12-28: zbus 6.9.0 for RUSTSEC-2026-0724
 
 - RUSTSEC-2026-0724 (2026-12-26): zbus before 6.9.0 stops reading from a connection when a message's header has a field with an unknown code, so one message from any peer cuts a program off the bus. dbus-broker and dbus-daemon before 1.13 pass such fields on. `cargo deny check` failed on `main` with no change of ours.

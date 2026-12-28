@@ -10,7 +10,7 @@
 
 mod index;
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::a11y::model::{self, NameHash, State, States};
-use crate::a11y::{self, A11y, Dispatched, ElementRef, Failed, Request};
+use crate::a11y::{self, A11y, ActionNames, Dispatched, ElementRef, Failed, Request};
 use crate::act::{About, Effect, Observed, Outcome};
 use crate::control::desk::LAST_GATE;
 use crate::error::{CallError, ErrorName, ToolError};
@@ -193,6 +193,16 @@ pub(crate) fn logged(
         _ => action.map(ActionKind::of),
     };
     json!({"element": id, "role": role, "action": kind, "action_index": index, "expect": expect})
+}
+
+/// The audit log's arguments `logged`, with the kind and index of the action the call
+/// `chose`, once it got that far: a default behind a translated name is known only then.
+pub(crate) fn chosen_logged(mut logged: Value, chose: Option<&Chosen>) -> Value {
+    if let (Some(chosen), Some(fields)) = (chose, logged.as_object_mut()) {
+        fields.insert("action".to_owned(), json!(chosen.kind));
+        fields.insert("action_index".to_owned(), json!(chosen.index));
+    }
+    logged
 }
 
 /// The action gate's checks, which an element action asks again right before its call,
@@ -383,24 +393,16 @@ fn busy(took: &str) -> ToolError {
 
 /// Takes the element's action `requested`, or its default one, and looks at the element
 /// a moment later, its states and name against those the last gate read and its value
-/// against the one read before the gate.
+/// against the one read before the gate. `chose` gets the action once it is known.
 pub(crate) async fn activate(
     input: Input<'_>,
     element: &ElementRef,
     requested: Option<&str>,
     gate: Gate<'_, impl Recheck>,
+    chose: &OnceLock<Chosen>,
 ) -> Result<Outcome, CallError> {
     let a11y = accessible(input)?;
-    let index =
-        choose_action(&element.kept.actions, requested).map_err(CallError::InvalidArguments)?;
-    let action = Chosen {
-        kind: element
-            .kept
-            .actions
-            .get(index)
-            .map_or(ActionKind::Other, |name| ActionKind::of(name)),
-        index,
-    };
+    let listed = listed_action(&element.kept.actions, requested)?;
     crate::act::aim_at(input.niri, About::Window(element.kept.window)).await;
     let mut waiter = niri::waiter(input.niri.events).await?;
     owner_focused(gate.policy, waiter.view(), element, &gate.expect)?;
@@ -414,6 +416,11 @@ pub(crate) async fn activate(
         Names::All,
     )
     .await?;
+    let action = match listed {
+        Some(action) => action,
+        None => translated_default(&request, element).await?,
+    };
+    chose.get_or_init(|| action);
     let mapped = canonical(&request, element, action).await?;
     // Read before the last gate, so a slow value never makes the gate run over.
     let value = value_before(&request, element).await;
@@ -548,7 +555,58 @@ async fn probe(request: &Request, element: &ElementRef, before: &Before) -> Afte
     }))
 }
 
-/// The most action indices `canonical` asks about.
+/// The action `choose_action` takes among the `advertised` ones. `None` when none was
+/// `requested` and none of the names is a default's: an app may list translated names, as
+/// GTK 4 does, so `translated_default` then asks it for its own.
+fn listed_action(
+    advertised: &[String],
+    requested: Option<&str>,
+) -> Result<Option<Chosen>, CallError> {
+    match choose_action(advertised, requested) {
+        Ok(index) => Ok(Some(Chosen {
+            kind: advertised
+                .get(index)
+                .map_or(ActionKind::Other, |name| ActionKind::of(name)),
+            index,
+        })),
+        Err(_) if requested.is_none() && !advertised.is_empty() => Ok(None),
+        Err(mistake) => Err(CallError::InvalidArguments(mistake)),
+    }
+}
+
+/// The element's default action when it lists translated names: the first it lists whose
+/// own name, `GetName`'s, is click, press, activate or toggle. `canonical` then finds its
+/// index by the listed name, as for an action that was asked for. A name the app lists
+/// empty is skipped: it was filled from `GetName`, so it is no default's, and looked up
+/// among the translated names it could be another action's. The element must still list
+/// the actions `elements` listed, or it is stale.
+async fn translated_default(request: &Request, element: &ElementRef) -> Result<Chosen, CallError> {
+    let advertised = &element.kept.actions;
+    let table = action_table(request, element, advertised.len()).await?;
+    let listed = request.listed(element).await.map_err(gone_is_stale)?;
+    if request.named(element.at(), listed.clone()).await? != *advertised {
+        return Err(stale("the element's actions changed since elements listed them").into());
+    }
+    let own = |name: &String| {
+        let (at, _) = index::find(table.as_deref()?, Source::List, name)?;
+        table.as_ref()?.get(at)?.own.as_deref().map(ActionKind::of)
+    };
+    advertised
+        .iter()
+        .zip(&listed)
+        .enumerate()
+        .filter(|(_, (_, listed))| !listed.is_empty())
+        .find_map(|(index, (name, _))| {
+            let kind = own(name).filter(|kind| *kind != ActionKind::Other)?;
+            Some(Chosen { kind, index })
+        })
+        .ok_or_else(|| {
+            let mistake = choose_action(advertised, None).err().unwrap_or_default();
+            CallError::InvalidArguments(mistake)
+        })
+}
+
+/// The most action indices `action_table` asks about.
 const MAX_ACTIONS: i32 = 32;
 
 /// An action's `DoAction` index and the name that showed it.
@@ -578,32 +636,42 @@ async fn canonical(
     Err(unmapped_action(action))
 }
 
-/// The one index whose action has `place`'s name, asking the app for its actions' names
-/// from 0 until it has no more, at most 32.
-async fn search(
+/// The names of each of the element's actions in index order, asked from 0 until the app
+/// has no more, at most 32; `None` past that. The element lists `count` actions.
+async fn action_table(
     request: &Request,
     element: &ElementRef,
-    place: &Place<'_>,
-) -> Result<Option<Mapped>, CallError> {
+    count: usize,
+) -> Result<Option<Vec<ActionNames>>, CallError> {
     let mut table = Vec::new();
     for at in 0..MAX_ACTIONS {
         let answers = request
             .action_names(element, at)
             .await
             .map_err(gone_is_stale)?;
-        if index::past_end(table.len(), place.count, &answers) {
-            let found = index::find(&table, place.source, place.name);
-            return Ok(found.and_then(|(index, named)| {
-                Some(Mapped {
-                    index: i32::try_from(index).ok()?,
-                    source: place.source,
-                    named,
-                })
-            }));
+        if index::past_end(table.len(), count, &answers) {
+            return Ok(Some(table));
         }
         table.push(answers);
     }
     Ok(None)
+}
+
+/// The one index whose action has `place`'s name.
+async fn search(
+    request: &Request,
+    element: &ElementRef,
+    place: &Place<'_>,
+) -> Result<Option<Mapped>, CallError> {
+    let table = action_table(request, element, place.count).await?;
+    let found = table.and_then(|table| index::find(&table, place.source, place.name));
+    Ok(found.and_then(|(index, named)| {
+        Some(Mapped {
+            index: i32::try_from(index).ok()?,
+            source: place.source,
+            named,
+        })
+    }))
 }
 
 /// The index `canonical` found for `action`, found again the same way: the element still

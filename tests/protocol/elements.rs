@@ -681,6 +681,11 @@ struct Offered<'a> {
 /// Activates the Safe button's action `requested` while it has `offered`. Returns the
 /// result and the indices `DoAction` was asked for.
 async fn activated_with(test: &str, offered: &Offered<'_>, requested: &str) -> (Value, Vec<i32>) {
+    activated(test, offered, json!({"action": requested})).await
+}
+
+/// `activated_with`, with `arguments` besides the element and `expect`.
+async fn activated(test: &str, offered: &Offered<'_>, mut arguments: Value) -> (Value, Vec<i32>) {
     let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
     let mut objects = objects();
     objects[2].1.actions = names(offered.actions);
@@ -689,9 +694,8 @@ async fn activated_with(test: &str, offered: &Offered<'_>, requested: &str) -> (
     let windows = [app_window(WINDOW, true)];
     let mut desk = Desk::start_with(test, &["/frame"], objects, &windows).await;
     let button = desk.element("Safe").await;
-    let arguments = json!({
-        "element": button, "action": requested, "expect": {"window_id": WINDOW}
-    });
+    arguments["element"] = json!(button);
+    arguments["expect"] = json!({"window_id": WINDOW});
     let result = desk.server.call("activate_element", arguments).await;
     (result, desk.mock.done())
 }
@@ -738,6 +742,114 @@ async fn an_action_runs_at_the_index_the_app_names_it_at() {
         let (result, done) = activated_with(&test, &offered, requested).await;
         assert_eq!(report(&result)["accepted"], true, "{tag}: {result}");
         assert_eq!(done, [index], "{tag}: {result}");
+    }
+}
+
+// On a translated desktop GTK 4 lists `Klick` and gives `click` only by `GetName`, so the
+// default is found by the app's own names, and still runs at the index of the listed one.
+#[tokio::test]
+async fn the_default_action_is_found_behind_a_translated_name() {
+    let button = Offered {
+        actions: &["click"],
+        listed: &["Klick"],
+        localized: Some(&["Klick"]),
+    };
+    let filtered = Offered {
+        actions: &["disabled", "menu.popup", "press"],
+        listed: &["Menü", "Drücken"],
+        localized: Some(&["disabled", "Menü", "Drücken"]),
+    };
+    for (tag, offered, kind, place, index) in [
+        ("button", button, "click", 0, 0),
+        ("filtered", filtered, "press", 1, 2),
+    ] {
+        let test = format!("action-default-{tag}");
+        let (result, done) = activated(&test, &offered, json!({})).await;
+        let action = &report(&result)["element"]["action"];
+        assert_eq!(*action, json!({"kind": kind, "index": place}), "{result}");
+        assert_eq!(done, [index], "{tag}: {result}");
+    }
+}
+
+// A translated name whose own name is no default's still has to be asked for by name.
+#[tokio::test]
+async fn a_translated_action_that_is_no_default_is_never_run_unasked() {
+    let offered = Offered {
+        actions: &["menu.popup"],
+        listed: &["Menü"],
+        localized: Some(&["Menü"]),
+    };
+    let (result, done) = activated("action-default-none", &offered, json!({})).await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        result.to_string().contains("name one in `action`"),
+        "{result}"
+    );
+    assert_eq!(done, Vec::<i32>::new(), "{result}");
+}
+
+// A name the app lists empty is filled from `GetName`, so it isn't looked up among the
+// translated ones, where it can be another action's: `menu` here is the first action's own
+// name and what the app calls its `click`.
+#[tokio::test]
+async fn a_name_the_app_lists_empty_never_stands_for_a_translated_one() {
+    let offered = Offered {
+        actions: &["menu", "click"],
+        listed: &["", "menu"],
+        localized: Some(&["", "menu"]),
+    };
+    let (result, done) = activated("action-default-empty", &offered, json!({})).await;
+    let action = &report(&result)["element"]["action"];
+    assert_eq!(*action, json!({"kind": "click", "index": 1}), "{result}");
+    assert_eq!(done, [1], "{result}");
+}
+
+/// A desk whose Safe button lists `Klick` and `Umschalten` for its `click` and `toggle`.
+async fn translated(test: &str) -> Desk {
+    let mut objects = objects();
+    let names = Some(vec!["Klick".to_owned(), "Umschalten".to_owned()]);
+    objects[2].1.actions = vec!["click".to_owned(), "toggle".to_owned()];
+    objects[2].1.listed.clone_from(&names);
+    objects[2].1.localized = names;
+    let windows = [app_window(WINDOW, true)];
+    Desk::start_with(test, &["/frame"], objects, &windows).await
+}
+
+// The kind of a translated default is known only once the app was asked, so the audit log
+// gets it, and the action's index, when the call is done.
+#[tokio::test]
+async fn the_audit_log_has_the_default_action_found_behind_a_translated_name() {
+    let mut desk = translated("action-default-audit").await;
+    let button = desk.element("Safe").await;
+    let arguments = json!({"element": button, "expect": {"window_id": WINDOW}});
+    let result = desk.server.call("activate_element", arguments).await;
+    assert_eq!(report(&result)["accepted"], true, "{result}");
+    let line = desk.fixture.audit_lines().pop().unwrap();
+    assert_eq!(line["args"]["action"], "click", "{line}");
+    assert_eq!(line["args"]["action_index"], 0, "{line}");
+    assert!(!line.to_string().contains("Klick"), "{line}");
+}
+
+// Actions that changed since they were listed make the ref stale, whether or not a default
+// is still among them: the first default now may not be the one that was listed first.
+#[tokio::test]
+async fn a_translated_default_is_never_looked_for_among_changed_actions() {
+    for (tag, own, listed) in [
+        ("none", ["menu.popup", "edit"], ["Menü", "Bearbeiten"]),
+        ("other", ["menu.popup", "toggle"], ["Menü", "Umschalten"]),
+    ] {
+        let mut desk = translated(&format!("action-changed-{tag}")).await;
+        let button = desk.element("Safe").await;
+        desk.mock.change("/button", |object| {
+            let names = Some(listed.map(str::to_owned).to_vec());
+            object.actions = own.map(str::to_owned).to_vec();
+            object.listed.clone_from(&names);
+            object.localized = names;
+        });
+        let arguments = json!({"element": button, "expect": {"window_id": WINDOW}});
+        let result = desk.server.call("activate_element", arguments).await;
+        assert_eq!(tool_error(&result).0, "element_stale", "{tag}: {result}");
+        assert_eq!(desk.mock.done(), Vec::<i32>::new(), "{tag}: {result}");
     }
 }
 

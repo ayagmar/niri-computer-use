@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - zbus 6.9.0, which fixes RUSTSEC-2026-0724: on a bus run by dbus-broker, or by dbus-daemon before 1.13, any program could cut the server's D-Bus connection with one message whose header has an unknown field.
+- `activate_element` without an `action` finds the default action on a translated desktop. GTK 4 lists its button's `click` as `Klick` or `Tıkla`, so the call was refused as an argument mistake unless the agent named the action. The server now asks the app for the actions' own names when none it lists is a default.
 
 ## 0.2.3 - 2026-12-24
 
