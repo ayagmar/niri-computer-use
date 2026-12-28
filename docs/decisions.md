@@ -2478,3 +2478,12 @@ The cutoff is 2026-12-17 at 00:16 UTC. Four of the Dependabot PRs were behind it
 | `nixpkgs` | `c555305` | `0e38b80` | 2026-12-16 | The last `nixos-unstable` push before the cutoff. The next was on 2026-12-17 at 15:40 UTC. |
 
 Clippy's `significant_drop_tightening` failed on #123 in `bridge/unavailable.rs`, where the running session was kept in a variable of its own. It is now used in one expression, with the same behavior.
+
+## 2026-12-28: zbus 6.9.0 for RUSTSEC-2026-0724
+
+- RUSTSEC-2026-0724 (2026-12-26): zbus before 6.9.0 stops reading from a connection when a message's header has a field with an unknown code, so one message from any peer cuts a program off the bus. dbus-broker and dbus-daemon before 1.13 pass such fields on. `cargo deny check` failed on `main` with no change of ours.
+- zbus goes from 6.6.0 to 6.9.0, and `zbus_macros` with it, both published 2026-12-26. They are newer than the seven-day rule allows, taken as a security fix: 6.9.0 is the first 6.x release with it. 5.19.1 has it too, but would undo the move to zbus 6.
+- The rest of the lock file keeps to the rule. `zocket` is held at 0.2.1 (2026-12-11), since Cargo picked 0.2.2 (2026-12-26), which only adds functions zbus 6.9.0 doesn't need. `zruntime` moves to 0.2.5 (2026-12-11), which zbus 6.7 and later require, and `libc` to 0.2.192 (2026-12-20).
+- `zocket` (MIT, from zbus's authors) is new: from 6.7 zbus makes its socket calls through it instead of `rustix` and `socket2`. `windows-sys` and `windows-link` 0.101.0 (2026-11-30) join the lock file for Windows only and aren't built here.
+- The server's zbus features are unchanged, and no code changed. The breaking changes in 6.8 are to connection hand-over, which nothing here uses.
+- From 6.7 zbus decodes percent-escapes in a bus address's path, as the D-Bus specification says. An address from `DBUS_SESSION_BUS_ADDRESS` or the accessibility bus already has them escaped. The one built from `XDG_RUNTIME_DIR` isn't escaped, so a runtime directory with a `%` in its name would need `DBUS_SESSION_BUS_ADDRESS` set.
