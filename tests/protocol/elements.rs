@@ -745,14 +745,14 @@ async fn an_action_runs_at_the_index_the_app_names_it_at() {
     }
 }
 
-// On a translated desktop GTK 4 lists `Klicken` and gives `click` only by `GetName`, so the
+// On a translated desktop GTK 4 lists `Klick` and gives `click` only by `GetName`, so the
 // default is found by the app's own names, and still runs at the index of the listed one.
 #[tokio::test]
 async fn the_default_action_is_found_behind_a_translated_name() {
     let button = Offered {
         actions: &["click"],
-        listed: &["Klicken"],
-        localized: Some(&["Klicken"]),
+        listed: &["Klick"],
+        localized: Some(&["Klick"]),
     };
     let filtered = Offered {
         actions: &["disabled", "menu.popup", "press"],
@@ -786,6 +786,71 @@ async fn a_translated_action_that_is_no_default_is_never_run_unasked() {
         "{result}"
     );
     assert_eq!(done, Vec::<i32>::new(), "{result}");
+}
+
+// A name the app lists empty is filled from `GetName`, so it isn't looked up among the
+// translated ones, where it can be another action's: `menu` here is the first action's own
+// name and what the app calls its `click`.
+#[tokio::test]
+async fn a_name_the_app_lists_empty_never_stands_for_a_translated_one() {
+    let offered = Offered {
+        actions: &["menu", "click"],
+        listed: &["", "menu"],
+        localized: Some(&["", "menu"]),
+    };
+    let (result, done) = activated("action-default-empty", &offered, json!({})).await;
+    let action = &report(&result)["element"]["action"];
+    assert_eq!(*action, json!({"kind": "click", "index": 1}), "{result}");
+    assert_eq!(done, [1], "{result}");
+}
+
+/// A desk whose Safe button lists `Klick` and `Umschalten` for its `click` and `toggle`.
+async fn translated(test: &str) -> Desk {
+    let mut objects = objects();
+    let names = Some(vec!["Klick".to_owned(), "Umschalten".to_owned()]);
+    objects[2].1.actions = vec!["click".to_owned(), "toggle".to_owned()];
+    objects[2].1.listed.clone_from(&names);
+    objects[2].1.localized = names;
+    let windows = [app_window(WINDOW, true)];
+    Desk::start_with(test, &["/frame"], objects, &windows).await
+}
+
+// The kind of a translated default is known only once the app was asked, so the audit log
+// gets it, and the action's index, when the call is done.
+#[tokio::test]
+async fn the_audit_log_has_the_default_action_found_behind_a_translated_name() {
+    let mut desk = translated("action-default-audit").await;
+    let button = desk.element("Safe").await;
+    let arguments = json!({"element": button, "expect": {"window_id": WINDOW}});
+    let result = desk.server.call("activate_element", arguments).await;
+    assert_eq!(report(&result)["accepted"], true, "{result}");
+    let line = desk.fixture.audit_lines().pop().unwrap();
+    assert_eq!(line["args"]["action"], "click", "{line}");
+    assert_eq!(line["args"]["action_index"], 0, "{line}");
+    assert!(!line.to_string().contains("Klick"), "{line}");
+}
+
+// Actions that changed since they were listed make the ref stale, whether or not a default
+// is still among them: the first default now may not be the one that was listed first.
+#[tokio::test]
+async fn a_translated_default_is_never_looked_for_among_changed_actions() {
+    for (tag, own, listed) in [
+        ("none", ["menu.popup", "edit"], ["Menü", "Bearbeiten"]),
+        ("other", ["menu.popup", "toggle"], ["Menü", "Umschalten"]),
+    ] {
+        let mut desk = translated(&format!("action-changed-{tag}")).await;
+        let button = desk.element("Safe").await;
+        desk.mock.change("/button", |object| {
+            let names = Some(listed.map(str::to_owned).to_vec());
+            object.actions = own.map(str::to_owned).to_vec();
+            object.listed.clone_from(&names);
+            object.localized = names;
+        });
+        let arguments = json!({"element": button, "expect": {"window_id": WINDOW}});
+        let result = desk.server.call("activate_element", arguments).await;
+        assert_eq!(tool_error(&result).0, "element_stale", "{tag}: {result}");
+        assert_eq!(desk.mock.done(), Vec::<i32>::new(), "{tag}: {result}");
+    }
 }
 
 // When no single index has the listed name, which action `DoAction` would run isn't known:

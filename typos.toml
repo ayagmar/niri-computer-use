@@ -1,4 +1,6 @@
 [default.extend-words]
+# German for "click", as GTK 4 lists it.
+Klick = "Klick"
 niri = "niri"
 Noctalia = "Noctalia"
 rmcp = "rmcp"

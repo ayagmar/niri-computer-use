@@ -10,7 +10,7 @@
 
 mod index;
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -193,6 +193,16 @@ pub(crate) fn logged(
         _ => action.map(ActionKind::of),
     };
     json!({"element": id, "role": role, "action": kind, "action_index": index, "expect": expect})
+}
+
+/// The audit log's arguments `logged`, with the kind and index of the action the call
+/// `chose`, once it got that far: a default behind a translated name is known only then.
+pub(crate) fn chosen_logged(mut logged: Value, chose: Option<&Chosen>) -> Value {
+    if let (Some(chosen), Some(fields)) = (chose, logged.as_object_mut()) {
+        fields.insert("action".to_owned(), json!(chosen.kind));
+        fields.insert("action_index".to_owned(), json!(chosen.index));
+    }
+    logged
 }
 
 /// The action gate's checks, which an element action asks again right before its call,
@@ -383,12 +393,13 @@ fn busy(took: &str) -> ToolError {
 
 /// Takes the element's action `requested`, or its default one, and looks at the element
 /// a moment later, its states and name against those the last gate read and its value
-/// against the one read before the gate.
+/// against the one read before the gate. `chose` gets the action once it is known.
 pub(crate) async fn activate(
     input: Input<'_>,
     element: &ElementRef,
     requested: Option<&str>,
     gate: Gate<'_, impl Recheck>,
+    chose: &OnceLock<Chosen>,
 ) -> Result<Outcome, CallError> {
     let a11y = accessible(input)?;
     let listed = listed_action(&element.kept.actions, requested)?;
@@ -409,6 +420,7 @@ pub(crate) async fn activate(
         Some(action) => action,
         None => translated_default(&request, element).await?,
     };
+    chose.get_or_init(|| action);
     let mapped = canonical(&request, element, action).await?;
     // Read before the last gate, so a slow value never makes the gate run over.
     let value = value_before(&request, element).await;
@@ -564,18 +576,27 @@ fn listed_action(
 
 /// The element's default action when it lists translated names: the first it lists whose
 /// own name, `GetName`'s, is click, press, activate or toggle. `canonical` then finds its
-/// index by the listed name, as for an action that was asked for.
+/// index by the listed name, as for an action that was asked for. A name the app lists
+/// empty is skipped: it was filled from `GetName`, so it is no default's, and looked up
+/// among the translated names it could be another action's. The element must still list
+/// the actions `elements` listed, or it is stale.
 async fn translated_default(request: &Request, element: &ElementRef) -> Result<Chosen, CallError> {
     let advertised = &element.kept.actions;
     let table = action_table(request, element, advertised.len()).await?;
+    let listed = request.listed(element).await.map_err(gone_is_stale)?;
+    if request.named(element.at(), listed.clone()).await? != *advertised {
+        return Err(stale("the element's actions changed since elements listed them").into());
+    }
     let own = |name: &String| {
         let (at, _) = index::find(table.as_deref()?, Source::List, name)?;
         table.as_ref()?.get(at)?.own.as_deref().map(ActionKind::of)
     };
     advertised
         .iter()
+        .zip(&listed)
         .enumerate()
-        .find_map(|(index, name)| {
+        .filter(|(_, (_, listed))| !listed.is_empty())
+        .find_map(|(index, (name, _))| {
             let kind = own(name).filter(|kind| *kind != ActionKind::Other)?;
             Some(Chosen { kind, index })
         })
