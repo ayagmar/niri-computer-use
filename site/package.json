@@ -11,6 +11,6 @@
   "dependencies": {
     "@astrojs/starlight": "0.43.3",
     "@fontsource-variable/jetbrains-mono": "5.3.1",
-    "astro": "7.5.2"
+    "astro": "7.5.3"
   }
 }
