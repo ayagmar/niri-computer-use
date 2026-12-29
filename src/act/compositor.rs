@@ -1,5 +1,5 @@
 //! `niri_action`: any niri action, in niri's own JSON form, followed by the state niri then
-//! reports for the window the action is about. niri 26.04's IPC has no fullscreen or
+//! reports for the window the action is about. niri's IPC has no fullscreen or
 //! maximized flag, so those show as sizes.
 
 use std::time::Duration;
@@ -11,6 +11,8 @@ use super::record::Quiet;
 use super::{Niri, Observed, Outcome, no_window, refuse_close, send};
 use crate::error::CallError;
 use crate::niri;
+use crate::niri::Socket;
+use crate::niri::version::{Release, release};
 use crate::niri::waiter::{View, Waited};
 use crate::policy::Loaded;
 
@@ -112,7 +114,11 @@ const fn field(action: &mut Action) -> Field<'_> {
         },
         Action::CloseWindow { id }
         | Action::FullscreenWindow { id }
+        | Action::SetWindowFullscreen { id }
+        | Action::UnsetWindowFullscreen { id }
         | Action::ToggleWindowedFullscreen { id }
+        | Action::SetWindowedFullscreen { id }
+        | Action::UnsetWindowedFullscreen { id }
         | Action::CenterWindow { id }
         | Action::ResetWindowHeight { id }
         | Action::SwitchPresetWindowWidth { id }
@@ -120,6 +126,8 @@ const fn field(action: &mut Action) -> Field<'_> {
         | Action::SwitchPresetWindowHeight { id }
         | Action::SwitchPresetWindowHeightBack { id }
         | Action::MaximizeWindowToEdges { id }
+        | Action::SetWindowMaximizedToEdges { id }
+        | Action::UnsetWindowMaximizedToEdges { id }
         | Action::ToggleWindowFloating { id }
         | Action::MoveWindowToFloating { id }
         | Action::MoveWindowToTiling { id }
@@ -245,7 +253,16 @@ const fn field(action: &mut Action) -> Field<'_> {
         | Action::ToggleOverview { .. }
         | Action::OpenOverview { .. }
         | Action::CloseOverview { .. }
-        | Action::LoadConfigFile { .. } => Field::None,
+        | Action::LoadConfigFile { .. }
+        | Action::ChangeVt { .. }
+        | Action::FocusPanelNext { .. }
+        | Action::FocusPanelPrevious { .. }
+        | Action::MoveWindowToNewWorkspaceBelow { .. }
+        | Action::MoveWindowToNewWorkspaceAbove { .. }
+        | Action::MoveColumnToNewWorkspaceBelow { .. }
+        | Action::MoveColumnToNewWorkspaceAbove { .. }
+        | Action::ToggleTouchpad { .. }
+        | Action::ForceSendFrameCallbacks { .. } => Field::None,
     }
 }
 
@@ -277,6 +294,93 @@ fn pin(action: &mut Action, focused: Option<u64>) -> Result<(), CallError> {
     Ok(())
 }
 
+/// The actions niri 26.12 added.
+const NEW_ACTIONS: [&str; 15] = [
+    "ChangeVt",
+    "SetWindowFullscreen",
+    "UnsetWindowFullscreen",
+    "SetWindowMaximizedToEdges",
+    "UnsetWindowMaximizedToEdges",
+    "SetWindowedFullscreen",
+    "UnsetWindowedFullscreen",
+    "FocusPanelNext",
+    "FocusPanelPrevious",
+    "MoveWindowToNewWorkspaceBelow",
+    "MoveWindowToNewWorkspaceAbove",
+    "MoveColumnToNewWorkspaceBelow",
+    "MoveColumnToNewWorkspaceAbove",
+    "ToggleTouchpad",
+    "ForceSendFrameCallbacks",
+];
+
+/// The fields niri 26.12 added to older actions: the field, the value that means what the
+/// action did without it, and the actions.
+const NEW_FIELDS: [(&str, &str, &[&str]); 5] = [
+    (
+        "focus",
+        "true",
+        &[
+            "MoveColumnLeft",
+            "MoveColumnRight",
+            "MoveColumnToFirst",
+            "MoveColumnToLast",
+            "MoveColumnToIndex",
+            "MoveWindowDown",
+            "MoveWindowUp",
+            "SwapWindowLeft",
+            "SwapWindowRight",
+        ],
+    ),
+    (
+        "skip_animation",
+        "false",
+        &[
+            "FocusWorkspace",
+            "FocusWorkspaceDown",
+            "FocusWorkspaceUp",
+            "FocusWorkspacePrevious",
+        ],
+    ),
+    ("scope", "null", &["FocusWindowPrevious"]),
+    ("filter", "null", &["FocusWindowPrevious"]),
+    (
+        "send_notification",
+        "true",
+        &["Screenshot", "ScreenshotScreen", "ScreenshotWindow"],
+    ),
+];
+
+/// What in `action` only niri 26.12 has. niri 26.04 ignores a field it doesn't know, so
+/// such an action would do something else there.
+fn newer(action: &Action) -> Option<String> {
+    let json = serde_json::to_value(action).ok()?;
+    let (name, fields) = json.as_object()?.iter().next()?;
+    if NEW_ACTIONS.contains(&name.as_str()) {
+        return Some(name.clone());
+    }
+    NEW_FIELDS
+        .iter()
+        .filter(|(_, _, actions)| actions.contains(&name.as_str()))
+        .find_map(|(field, default, _)| {
+            let value = fields.get(field)?.to_string();
+            (value != *default).then(|| format!("{field}: {value} for {name}"))
+        })
+}
+
+/// Refuses `action` when the niri on `socket` is older than what it asks for.
+async fn refuse_newer(socket: &Socket, action: &Action) -> Result<(), CallError> {
+    let Some(newer) = newer(action) else {
+        return Ok(());
+    };
+    let version = niri::version(socket).await?;
+    if release(&version) >= Release::V26_12 {
+        return Ok(());
+    }
+    Err(CallError::InvalidArguments(format!(
+        "niri {version} doesn't have {newer}, which came with niri 26.12; nothing was sent"
+    )))
+}
+
 /// Sends `action`, then, for an action about one window, reports that window as niri
 /// shows it once it changed, or after a second: `changed`, `unchanged` or `closed`, with
 /// the window's state. Any other action is `sent`. An action that may name a window and
@@ -287,6 +391,7 @@ pub(crate) async fn run(
     policy: &Loaded,
     mut action: Action,
 ) -> Result<Outcome, CallError> {
+    refuse_newer(niri.socket, &action).await?;
     let mut waiter = niri::waiter(niri.events).await?;
     let focused = waiter.view().focused_window();
     let target = match aim(&mut action) {
@@ -341,8 +446,57 @@ fn compare(before: &WindowState, now: Option<&WindowState>) -> Observed {
 #[cfg(test)]
 mod tests {
     use niri_ipc::{SizeChange, WorkspaceReferenceArg};
+    use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn names_what_only_niri_26_12_has() {
+        let named = |json| newer(&serde_json::from_value(json).unwrap());
+        for (new, name) in [
+            (
+                json!({"SetWindowFullscreen": {"id": 3}}),
+                "SetWindowFullscreen",
+            ),
+            (json!({"ToggleTouchpad": {}}), "ToggleTouchpad"),
+            (
+                json!({"MoveColumnLeft": {"focus": false}}),
+                "focus: false for MoveColumnLeft",
+            ),
+            (
+                json!({"FocusWorkspaceUp": {"skip_animation": true}}),
+                "skip_animation: true for FocusWorkspaceUp",
+            ),
+        ] {
+            assert_eq!(named(new.clone()).as_deref(), Some(name), "{new}");
+        }
+        for old in [
+            json!({"FullscreenWindow": {"id": 3}}),
+            json!({"MoveColumnLeft": {}}),
+            json!({"FocusWorkspace": {"reference": {"Index": 2}}}),
+            json!({"FocusWindowPrevious": {}}),
+            json!({"ScreenshotScreen": {"write_to_disk": true, "show_pointer": false, "path": null}}),
+        ] {
+            assert_eq!(named(old.clone()), None, "{old}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_action_niri_26_04_lacks_is_refused_there() {
+        let dir = crate::test_support::fresh_dir("action-newer");
+        let map = include_str!("../../tests/fixtures/us-de.xkb");
+        let niri = crate::test_support::wayland::Compositor::start(&dir, map);
+        let action = Action::FocusPanelNext {};
+        let Err(CallError::InvalidArguments(refused)) =
+            refuse_newer(&niri.niri_socket(), &action).await
+        else {
+            panic!("not refused");
+        };
+        assert!(refused.contains("26.04 (fake)"), "{refused}");
+        niri.upgrade(&dir, "");
+        assert!(refuse_newer(&niri.niri_socket(), &action).await.is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn only_the_spawns_skip_the_quiet_whatever_niri_reports() {
@@ -355,7 +509,9 @@ mod tests {
         assert_eq!(quiet(Some(&spawn)), Quiet::Never);
         assert_eq!(quiet(Some(&shell)), Quiet::Never);
         let window = Action::FullscreenWindow { id: Some(2) };
-        let workspace = Action::FocusWorkspaceDown {};
+        let workspace = Action::FocusWorkspaceDown {
+            skip_animation: false,
+        };
         assert_eq!(quiet(Some(&window)), Quiet::UnlessSettled);
         assert_eq!(quiet(Some(&workspace)), Quiet::UnlessSettled);
     }
@@ -375,6 +531,7 @@ mod tests {
             write_to_disk: false,
             show_pointer: false,
             path: None,
+            send_notification: true,
         };
         assert_eq!(
             pinned(screenshot(None), Some(7)),
@@ -422,7 +579,8 @@ mod tests {
                 id: Some(3),
                 write_to_disk: false,
                 show_pointer: false,
-                path: None
+                path: None,
+                send_notification: true,
             }),
             Aim::None
         );

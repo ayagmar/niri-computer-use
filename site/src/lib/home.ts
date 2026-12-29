@@ -10,7 +10,7 @@ export const home = {
 	commands: ['serve', 'status', 'stop', 'resume', 'recover', 'watch'],
 	about: [
 		'An MCP server for Claude Code, Codex, Pi or any stdio client. The agent reads windows, workspaces and screenshots, and finds buttons by name. While it holds the lease, it clicks, types, drags and runs niri actions, and each action returns accepted, observed and changes.',
-		'niri 26.04 on Linux only.',
+		'niri 26.04 or 26.12 on Linux only.',
 	],
 	install: {
 		script: 'https://github.com/ayagmar/niri-computer-use/releases/latest/download/install.sh',
@@ -47,6 +47,6 @@ export const home = {
 			[16.49, 'release_desktop {"restore_focus": true}', 3],
 		] as [number, string, number][],
 	},
-	bugs: 'With a niri release other than 26.04 it only looks. The pointer tools need a monitor at transform Normal.',
+	bugs: 'With a niri release other than 26.04 or 26.12 it only looks. The pointer tools need a monitor at transform Normal.',
 	seeAlso: ['start/install', 'start/clients', 'concepts/safety', 'concepts/configuration', 'tools/overview', 'reference/cli'],
 };

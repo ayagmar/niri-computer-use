@@ -1,5 +1,5 @@
 //! What one bind in niri's config does, as far as the stop key goes: its key as niri
-//! compares keys (`impl FromStr for Key` in v26.04 `niri-config/src/binds.rs`), and whether
+//! compares keys (`impl FromStr for Key` in v26.12 `niri-config/src/binds.rs`), and whether
 //! its action starts `niri-computer-use stop` with a program that is there. The program is
 //! found as niri's spawn finds it (`spawn_sync` in `src/utils/spawning.rs`): `~` at the
 //! start under niri's own `HOME`, a relative path from niri's directory, a bare name on the
@@ -45,24 +45,48 @@ pub(super) enum Runs {
     Other,
 }
 
+/// `Mod` and the modifiers, as bits.
+pub(crate) const MOD: u8 = 1;
+pub(crate) const CTRL: u8 = 1 << 1;
+pub(crate) const SHIFT: u8 = 1 << 2;
+pub(crate) const ALT: u8 = 1 << 3;
+pub(crate) const SUPER: u8 = 1 << 4;
+pub(crate) const LEVEL3: u8 = 1 << 5;
+pub(crate) const LEVEL5: u8 = 1 << 6;
+
+/// The modifier `name` is, with niri's aliases.
+pub(super) fn modifier(name: &str) -> Option<u8> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "mod" => MOD,
+        "ctrl" | "control" => CTRL,
+        "shift" => SHIFT,
+        "alt" => ALT,
+        "super" | "win" => SUPER,
+        "iso_level3_shift" | "mod5" => LEVEL3,
+        "iso_level5_shift" | "mod3" => LEVEL5,
+        _ => return None,
+    })
+}
+
+/// The modifiers and the trigger `name`, a bind's key, is written with. Errors on a
+/// modifier niri refuses.
+pub(super) fn split(name: &str) -> Result<(u8, &str), String> {
+    let (held, trigger) = name.rsplit_once('+').unwrap_or(("", name));
+    let modifiers =
+        held.split('+')
+            .filter(|_| !held.is_empty())
+            .try_fold(0, |modifiers, part| {
+                modifier(part.trim())
+                    .map(|modifier| modifiers | modifier)
+                    .ok_or_else(|| format!("{name}: niri knows no modifier {part}"))
+            })?;
+    Ok((modifiers, trigger))
+}
+
 /// `name`, a bind's key, as niri compares two keys: the set of modifiers, with niri's
 /// aliases, and the trigger, whose case niri ignores. Errors on a modifier niri refuses.
 pub(super) fn key(name: &str) -> Result<String, String> {
-    let mut parts = name.split('+');
-    let trigger = parts.next_back().unwrap_or_default();
-    let mut modifiers = 0_u8;
-    for part in parts {
-        modifiers |= match part.trim().to_ascii_lowercase().as_str() {
-            "mod" => 1,
-            "ctrl" | "control" => 2,
-            "shift" => 4,
-            "alt" => 8,
-            "super" | "win" => 16,
-            "iso_level3_shift" | "mod5" => 32,
-            "iso_level5_shift" | "mod3" => 64,
-            _ => return Err(format!("{name}: niri knows no modifier {part}")),
-        };
-    }
+    let (modifiers, trigger) = split(name)?;
     Ok(format!("{modifiers}+{}", trigger.to_lowercase()))
 }
 

@@ -77,9 +77,9 @@ With `may_have_sent: true`, part of a `key` or `type_text` call went out before 
 
 ### `refused`
 
-**Cause:** the keyboard can't send the requested input safely: a control character the layout lacks, a `key` name that is no keysym or a keysym none of your layouts has, a symbol the layout lacks when the keymap has no spare keycode for it, or a keymap from niri the server can't use. Nothing was typed.
+**Cause:** the keyboard can't send the requested input safely: a control character the layout lacks, a `key` name that is no keysym or a keysym none of your layouts has, a symbol the layout lacks when the keymap has no spare keycode for it, or a keymap from niri the server can't use. Nothing was typed. On niri 26.12 also: niri would run the key, or the click, drag or scroll with `keys` held, as one of its own shortcuts, or the server couldn't read niri's config to tell. niri 26.12 checks its keybinds before it passes a virtual key on.
 
-**What to do:** the `detail` says which limit was hit. Paste text the layout can't type with `via: "paste"`.
+**What to do:** the `detail` says which limit was hit, and names the shortcut. To do what a shortcut does, use `niri_action`; to send the key to the app, change the bind in your niri config. Paste text the layout can't type with `via: "paste"`.
 
 ## Mistakes an agent can correct
 

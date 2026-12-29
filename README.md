@@ -1,6 +1,6 @@
 # niri-computer-use
 
-[![CI](https://github.com/ayagmar/niri-computer-use/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ayagmar/niri-computer-use/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ayagmar/niri-computer-use)](https://github.com/ayagmar/niri-computer-use/releases/latest) [![crates.io](https://img.shields.io/crates/v/niri-computer-use)](https://crates.io/crates/niri-computer-use) [![Crate size](https://img.shields.io/crates/size/niri-computer-use)](https://crates.io/crates/niri-computer-use) [![MSRV](https://img.shields.io/crates/msrv/niri-computer-use)](https://crates.io/crates/niri-computer-use) [![niri 26.04](https://img.shields.io/badge/niri-26.04-f2a33a)](https://github.com/niri-wm/niri) [![Docs](https://img.shields.io/badge/docs-site-informational)](https://ayagmar.github.io/niri-computer-use/) [![License: MIT](https://img.shields.io/crates/l/niri-computer-use)](https://github.com/ayagmar/niri-computer-use/blob/main/LICENSE)
+[![CI](https://github.com/ayagmar/niri-computer-use/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ayagmar/niri-computer-use/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ayagmar/niri-computer-use)](https://github.com/ayagmar/niri-computer-use/releases/latest) [![crates.io](https://img.shields.io/crates/v/niri-computer-use)](https://crates.io/crates/niri-computer-use) [![Crate size](https://img.shields.io/crates/size/niri-computer-use)](https://crates.io/crates/niri-computer-use) [![MSRV](https://img.shields.io/crates/msrv/niri-computer-use)](https://crates.io/crates/niri-computer-use) [![niri 26.04 and 26.12](https://img.shields.io/badge/niri-26.04%20%7C%2026.12-f2a33a)](https://github.com/niri-wm/niri) [![Docs](https://img.shields.io/badge/docs-site-informational)](https://ayagmar.github.io/niri-computer-use/) [![License: MIT](https://img.shields.io/crates/l/niri-computer-use)](https://github.com/ayagmar/niri-computer-use/blob/main/LICENSE)
 
 Let Claude Code, Codex, Pi or any MCP agent see and drive your [niri](https://github.com/niri-wm/niri) desktop: windows, screenshots, buttons by name, keys and clicks, with a stop key the agent can't press.
 
@@ -16,14 +16,14 @@ Documentation: **https://ayagmar.github.io/niri-computer-use/**, also as plain M
 ## What it is
 
 - **Your real desktop, not a VM.** The agent looks at and acts on the screen you are working on.
-- **niri only, through niri's own IPC.** Windows, focus and layout come from niri. Where an app exposes its buttons and fields on the accessibility bus, the agent can act on them by name rather than by pixels. With a niri release other than 26.04 the server only looks; a 26.04 patch release works, with a warning in `status`.
+- **niri only, through niri's own IPC.** Windows, focus and layout come from niri. Where an app exposes its buttons and fields on the accessibility bus, the agent can act on them by name rather than by pixels. It acts on niri 26.04 and 26.12 and only looks with any other release; a patch release of either works, with a warning in `status`.
 - **Guardrails, not a sandbox.** A lease, a stop key, a lock check and an audit log. An agent holding the lease can do anything you could do with a mouse and keyboard.
 
 It offers up to 23 tools over stdio: reading the desktop, screenshots it can save to `~/Pictures/niri-computer-use`, zooming into part of a screenshot to read small text, accessible elements, and, under the lease, focus, launch, close, niri's layout actions, pointer, keyboard, paste, element actions and three Noctalia panels. Acceptance evidence for each milestone is in [docs/results/](https://github.com/ayagmar/niri-computer-use/tree/main/docs/results). It is in early development.
 
 ## Install
 
-Release builds exist for x86_64 and aarch64 Linux, and both need glibc 2.39 or newer and libxkbcommon. Either way you need niri 26.04, and `grim` and `loginctl` at run time, plus `notify-send` if you turn on `confirm_lease`.
+Release builds exist for x86_64 and aarch64 Linux, and both need glibc 2.39 or newer and libxkbcommon. Either way you need niri 26.04 or 26.12, and `grim` and `loginctl` at run time, plus `notify-send` if you turn on `confirm_lease`.
 
 Three ways to install, all giving the same server:
 
@@ -117,11 +117,11 @@ This is not a sandbox: agents see your screen, and with the lease they can do an
 
 ## Limits
 
-- niri 26.04 only. With another major or minor release the server is read-only. niri built from `main` still reports 26.04, so the server acts on it, but it isn't a supported release: against `main` at `fc9e8c4`, typing around a keyboard layout switch went wrong in the nested checks.
+- niri 26.04 and 26.12 only. With another major or minor release the server is read-only. On 26.12, `key`, `type_text` and gestures with held modifiers are refused when niri would run them as one of its own shortcuts.
 - The pointer tools work on any monitor at transform `Normal`, one screenshot's monitor at a time, so a drag can't cross from one monitor to another. A rotated monitor refuses them. The keyboard, screenshots and the other tools work with any monitors.
 - Release builds exist for x86_64 and aarch64 only.
 - [Background desks](https://ayagmar.github.io/niri-computer-use/concepts/desks/), a headless niri of the agent's own beside your desktop, are experimental and need cage, dbus-daemon and at-spi2-core.
-- Accessibility varies by toolkit. GTK 4 works; GTK 3 and Qt apps that draw their own title bar give no element boxes, and niri 26.04 gives tiled windows none until they float. Activating an element and setting its text work in both cases.
+- Accessibility varies by toolkit. GTK 4 works; GTK 3 and Qt apps that draw their own title bar give no element boxes, and tiled windows have none until they float. Activating an element and setting its text work in both cases.
 
 ## Documentation
 

@@ -38,6 +38,7 @@ use crate::niri::pointer::{Axis, Pointer, Step};
 use crate::niri::waiter::{Moved, Shift, View, Waited};
 use crate::policy;
 use crate::refs::{self, Shot};
+use crate::stop_key::shortcuts;
 use crate::{elements, niri};
 
 /// How long the pointer rests on a drag's start before and after pressing, so the app
@@ -124,6 +125,21 @@ impl<P> Gesture<P> {
         match self {
             Self::Click { button, .. } | Self::Drag { button, .. } => Some(*button),
             Self::Move(_) | Self::Scroll { .. } => None,
+        }
+    }
+
+    /// What the gesture does that niri can bind: moving the pointer runs no bind.
+    const fn binds(&self) -> Option<shortcuts::Gesture> {
+        match self {
+            Self::Click { button, .. } | Self::Drag { button, .. } => {
+                Some(shortcuts::Gesture::Button(match button {
+                    Button::Left => "MouseLeft",
+                    Button::Right => "MouseRight",
+                    Button::Middle => "MouseMiddle",
+                }))
+            }
+            Self::Scroll { .. } => Some(shortcuts::Gesture::Scroll),
+            Self::Move(_) => None,
         }
     }
 
@@ -353,6 +369,7 @@ pub(crate) async fn point(
         .destination()
         .map(|id| element(id).map(|kept| kept.kept.window))
         .transpose()?;
+    let pressed = gesture.binds();
     let located = gesture
         .located(|spot| locate(input, &shot, spot, &element))
         .await?;
@@ -377,7 +394,7 @@ pub(crate) async fn point(
         input.niri.live.aim(Some(aim), None);
     }
     let display = input.display.path().map_err(Clone::clone)?;
-    let held = Held::prepare(input, waiter.view(), keys).await?;
+    let held = Held::prepare(input, waiter.view(), keys, pressed).await?;
     act::fresh_lock(input.niri).await?;
     let pointer = Pointer::bind(display, niri::pid(socket).await?, Some(&shot.output)).await?;
     let pressing = Pressing { tool, button };
@@ -1182,6 +1199,7 @@ mod tests {
         desk: crate::control::desk::Desk,
         live: live::Live,
         policy: policy::Loaded,
+        shortcuts: crate::stop_key::KeysReader,
     }
 
     impl Bench {
@@ -1212,6 +1230,7 @@ mod tests {
             let desk = crate::control::desk::Desk::start(&env);
             let live = live::Live::new(Some(runtime.path().join(live::FILE)));
             Self {
+                shortcuts: crate::stop_key::KeysReader::on(dir.join("proc")),
                 dir,
                 niri,
                 env,
@@ -1240,6 +1259,7 @@ mod tests {
                 runtime: &self.runtime,
                 policy: &self.policy,
                 a11y: None,
+                shortcuts: &self.shortcuts,
             }
         }
     }
@@ -1296,6 +1316,40 @@ mod tests {
         };
         std::fs::remove_dir_all(&bench.dir).unwrap();
         clicked
+    }
+
+    // niri 26.12 counts a virtual keyboard's modifiers for the pointer's binds, so the
+    // click would run the bind, or move the window with Mod held.
+    #[tokio::test]
+    async fn niri_26_12_refuses_a_click_it_would_act_on_itself() {
+        let bench = Bench::start("pointer-shortcut", vec![(Duration::ZERO, UNLOCKED)]);
+        let config = "binds { Ctrl+MouseLeft { close-window; }; }";
+        bench.niri.upgrade(&bench.dir, config);
+        for (held, refused) in [("ctrl", true), ("logo", true), ("shift", false)] {
+            let shot = whole_output(&bench).await;
+            let click = Gesture::Click {
+                at: Spot::Pixel(PX),
+                button: Button::Left,
+                count: 1,
+            };
+            let before = bench.niri.seen().modifiers.len();
+            let no_element = |id: &str| Err(a11y::not_accessible(format!("no element {id}")));
+            let clicked = point(
+                bench.input(),
+                Ok(shot),
+                click,
+                &[held.to_owned()],
+                no_element,
+            )
+            .await;
+            let sent = bench.niri.seen().modifiers.len() > before;
+            assert_eq!(
+                (clicked.is_err(), sent),
+                (refused, !refused),
+                "{held}: {clicked:?}"
+            );
+        }
+        std::fs::remove_dir_all(&bench.dir).unwrap();
     }
 
     /// Once the pointer's connection to the display is held, has niri report window 1

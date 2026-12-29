@@ -2,7 +2,7 @@
 
 SCALE ?= 1
 NESTED_FLAGS = $(if $(VISIBLE),--visible) $(if $(SHARED),--shared) $(if $(NIRI),--niri $(NIRI))
-NIRI_VERSIONS ?= v25.08 v25.11 v26.04 main
+NIRI_VERSIONS ?= v25.08 v25.11 v26.04 v26.12 main
 
 # CI runs each of check's parts as a job of its own.
 check: check-static test test-shared test-plugin

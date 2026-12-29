@@ -329,7 +329,8 @@ pub(super) fn relaid_by(known: &HashMap<u64, Window>, event: &Event) -> Vec<u64>
         // them here or in `shift` means taking them out of that list.
         | Event::CastsChanged { .. }
         | Event::CastStartedOrChanged { .. }
-        | Event::CastStopped { .. } => Vec::new(),
+        | Event::CastStopped { .. }
+        | Event::TouchpadToggled { .. } => Vec::new(),
     }
 }
 
@@ -360,7 +361,8 @@ fn shift(view: &View, event: &Event) -> Shift {
         | Event::ScreenshotCaptured { .. }
         | Event::CastsChanged { .. }
         | Event::CastStartedOrChanged { .. }
-        | Event::CastStopped { .. } => Shift::None,
+        | Event::CastStopped { .. }
+        | Event::TouchpadToggled { .. } => Shift::None,
     }
 }
 

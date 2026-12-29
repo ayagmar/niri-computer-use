@@ -8,6 +8,8 @@ use xkbcommon::xkb;
 
 use super::keyboard::{Typing, parse_combo};
 use crate::error::{CallError, ErrorName, ToolError};
+use crate::stop_key::binds;
+use crate::stop_key::shortcuts::Pressed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Evdev(pub(crate) u32);
@@ -432,6 +434,54 @@ pub(crate) fn serialized(map: &str) -> Option<String> {
 
 pub(super) fn held_mask(map: &str, modifiers: &[&str]) -> Result<u32, CallError> {
     modifier_mask(&compile(map)?, modifiers)
+}
+
+/// The bits `binds` has for the modifiers of `mask` in `map`.
+pub(super) fn held_modifiers(map: &str, mask: u32) -> Result<u8, CallError> {
+    Ok(bind_modifiers(&compile(map)?, mask))
+}
+
+/// `plan`'s keys, planned from `map`, as niri compares each with its binds.
+pub(super) fn pressed(map: &str, plan: &Plan) -> Result<Vec<Pressed>, CallError> {
+    let mut all = Vec::new();
+    for part in &plan.parts {
+        let keymap = compile(part.extended.as_deref().unwrap_or(map))?;
+        let mut state = xkb::State::new(&keymap);
+        for key in &part.keys {
+            let code = xkb::Keycode::new(key.code.0 + 8);
+            state.update_mask(key.modifiers, 0, 0, 0, 0, key.group);
+            // niri takes the active layout's plain symbol, and another layout's when that
+            // one isn't ASCII. Every layout's here, as a match too many only refuses.
+            let raw = (0..keymap.num_layouts_for_key(code))
+                .flat_map(|layout| keymap.key_get_syms_by_level(code, layout, 0))
+                .copied()
+                .collect();
+            all.push(Pressed {
+                modified: state.key_get_one_sym(code),
+                raw,
+                modifiers: bind_modifiers(&keymap, key.modifiers),
+            });
+        }
+    }
+    Ok(all)
+}
+
+fn bind_modifiers(map: &xkb::Keymap, mask: u32) -> u8 {
+    [
+        (xkb::MOD_NAME_SHIFT, binds::SHIFT),
+        (xkb::MOD_NAME_CTRL, binds::CTRL),
+        (xkb::MOD_NAME_ALT, binds::ALT),
+        (xkb::MOD_NAME_LOGO, binds::SUPER),
+        (xkb::MOD_NAME_ISO_LEVEL3_SHIFT, binds::LEVEL3),
+        (xkb::MOD_NAME_MOD3, binds::LEVEL5),
+    ]
+    .into_iter()
+    .filter(|(name, _)| {
+        1_u32
+            .checked_shl(map.mod_get_index(name))
+            .is_some_and(|bit| mask & bit != 0)
+    })
+    .fold(0, |held, (_, modifier)| held | modifier)
 }
 
 fn compile(map: &str) -> Result<xkb::Keymap, CallError> {

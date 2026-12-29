@@ -1,14 +1,17 @@
 //! Whether the user's niri config binds a key that runs `niri-computer-use stop`: a
 //! best-effort read of the config file the running niri was started with, found from its
-//! command line and environment as niri 26.04 finds it (`config_path` in `src/main.rs`),
+//! command line and environment as niri finds it (`config_path` in `src/main.rs`),
 //! and of the files it `include`s. niri's IPC lists no binds, so the files are read.
 //!
 //! Anything that keeps the answer from being sure is `unknown`, never `not_found`: niri out
 //! of reach, a file that can't be read or that niri would refuse, and niri reporting that
 //! its last config load failed, after which it runs an earlier config or its default.
+//!
+//! The same read gives the keys niri keeps for itself (`shortcuts`).
 
-mod binds;
+pub(crate) mod binds;
 mod kdl;
+pub(crate) mod shortcuts;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,8 +23,10 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use binds::{Executable, Runs, Spawner};
+use shortcuts::{Sections, Shortcuts};
 
 use crate::control::procs;
+use crate::error::{ErrorName, ToolError};
 use crate::niri::{self, Socket};
 
 /// For reading niri's process and its config files.
@@ -66,26 +71,40 @@ impl Checked {
     }
 }
 
-/// Reads niri's config for the stop key, one read at a time. A check made while a read is
+/// What niri's failed config load leaves unsure.
+const CONFIG_FAILED: &str = "niri reports that its last config load failed, so it runs an earlier config or its default; `niri validate` says why";
+
+/// Reads niri's config for one kind of answer, one read at a time. A check made while a read is
 /// under way waits for that read's answer, within its own deadline. A read blocked on a
 /// stuck filesystem is left to end on its thread; once it has outlived its deadline, later
-/// checks answer `unknown` at once instead of leaving one more thread behind.
-#[derive(Debug, Default)]
-pub(crate) struct Reader {
-    flight: Mutex<Option<Flight>>,
+/// checks fail at once instead of leaving one more thread behind.
+#[derive(Debug)]
+pub(crate) struct Reader<T> {
+    /// Where the processes are, `/proc` but in tests.
+    proc_root: PathBuf,
+    flight: Mutex<Option<Flight<T>>>,
+}
+
+/// Reads the keys niri keeps for itself.
+pub(crate) type KeysReader = Reader<Result<Shortcuts, String>>;
+
+impl<T> Default for Reader<T> {
+    fn default() -> Self {
+        Self::on(PathBuf::from("/proc"))
+    }
 }
 
 /// A read on its thread.
 #[derive(Debug)]
-struct Flight {
+struct Flight<T> {
     thread: std::thread::JoinHandle<()>,
-    awaited: Awaited,
+    awaited: Awaited<T>,
 }
 
 /// What a check waits on: the read's answer, once there is one, and when it is due.
 #[derive(Debug, Clone)]
-struct Awaited {
-    answer: watch::Receiver<Option<Checked>>,
+struct Awaited<T> {
+    answer: watch::Receiver<Option<T>>,
     due: Instant,
     deadline: Duration,
 }
@@ -99,7 +118,7 @@ enum Phase {
     Stuck,
 }
 
-impl Flight {
+impl<T> Flight<T> {
     fn phase(&self, now: Instant) -> Phase {
         if self.thread.is_finished() || self.awaited.answer.borrow().is_some() {
             Phase::Ended
@@ -111,23 +130,66 @@ impl Flight {
     }
 }
 
-impl Reader {
+impl Reader<Checked> {
     /// Reads the config of the niri on `socket`. `config_failed` is what niri last said of
     /// its config load, when that is known.
     pub(crate) async fn check(&self, socket: &Socket, config_failed: Option<bool>) -> Checked {
-        if config_failed == Some(true) {
-            return Checked::unknown(
-                "niri reports that its last config load failed, so it runs an earlier config or its default; `niri validate` says why",
-            );
+        self.read(socket, config_failed, inspect)
+            .await
+            .unwrap_or_else(Checked::unknown)
+    }
+}
+
+impl KeysReader {
+    /// The keys the niri on `socket` keeps for itself. An error is anything that keeps them
+    /// from being sure.
+    pub(crate) async fn shortcuts(
+        &self,
+        socket: &Socket,
+        config_failed: Option<bool>,
+    ) -> Result<Shortcuts, ToolError> {
+        self.read(socket, config_failed, keys)
+            .await
+            .and_then(|read| read)
+            .map_err(|error| {
+                ToolError::new(
+                    ErrorName::Refused,
+                    format!(
+                        "niri runs its own keybinds on this server's keys, and which keys those are isn't known: {error}; nothing was sent"
+                    ),
+                )
+            })
+    }
+}
+
+impl<T> Reader<T> {
+    /// A reader of the processes under `proc_root`.
+    pub(crate) const fn on(proc_root: PathBuf) -> Self {
+        Self {
+            proc_root,
+            flight: Mutex::new(None),
         }
-        let pid = match niri::pid(socket).await {
-            Ok(pid) => pid,
-            Err(error) => {
-                return Checked::unknown(format!("find niri's process: {}", error.detail));
-            }
-        };
+    }
+}
+
+impl<T: Clone + Send + Sync + 'static> Reader<T> {
+    /// What `read` makes of the config of the niri on `socket`, given where the processes
+    /// are, niri's PID and the config niri falls back to.
+    async fn read(
+        &self,
+        socket: &Socket,
+        config_failed: Option<bool>,
+        read: impl FnOnce(&Path, u32, &Path) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        if config_failed == Some(true) {
+            return Err(CONFIG_FAILED.to_owned());
+        }
+        let pid = niri::pid(socket)
+            .await
+            .map_err(|error| format!("find niri's process: {}", error.detail))?;
+        let proc_root = self.proc_root.clone();
         self.off_thread(DEADLINE, move || {
-            inspect(Path::new("/proc"), pid, Path::new(SYSTEM_CONFIG))
+            read(&proc_root, pid, Path::new(SYSTEM_CONFIG))
         })
         .await
     }
@@ -137,18 +199,19 @@ impl Reader {
     async fn off_thread(
         &self,
         deadline: Duration,
-        read: impl FnOnce() -> Checked + Send + 'static,
-    ) -> Checked {
+        read: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
         let now = Instant::now();
-        let mut awaited = match self.join_or_start(now, deadline, read) {
-            Ok(awaited) => awaited,
-            Err(checked) => return checked,
-        };
+        let mut awaited = self.join_or_start(now, deadline, read)?;
         let until = awaited.due.min(now + deadline);
         match tokio::time::timeout_at(until, awaited.answer.wait_for(Option::is_some)).await {
-            Ok(Ok(answer)) => answer.clone().unwrap_or_else(no_answer),
-            Ok(Err(_)) => no_answer(),
-            Err(_) => Checked::unknown(format!(
+            Ok(answer) => answer
+                .ok()
+                .and_then(|answer| answer.clone())
+                .ok_or_else(|| {
+                    "the thread reading niri's config ended without an answer".to_owned()
+                }),
+            Err(_) => Err(format!(
                 "reading niri's config took longer than {:?}",
                 awaited.deadline
             )),
@@ -160,29 +223,27 @@ impl Reader {
         &self,
         now: Instant,
         deadline: Duration,
-        read: impl FnOnce() -> Checked + Send + 'static,
-    ) -> Result<Awaited, Checked> {
+        read: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Awaited<T>, String> {
         let mut flight = self.flight.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(earlier) = flight.as_ref() {
             match earlier.phase(now) {
                 Phase::Ended => {}
                 Phase::Running => return Ok(earlier.awaited.clone()),
                 Phase::Stuck => {
-                    return Err(Checked::unknown(
-                        "an earlier read of niri's config hasn't ended, so a file it reads may be on a stuck filesystem",
-                    ));
+                    return Err(
+                        "an earlier read of niri's config hasn't ended, so a file it reads may be on a stuck filesystem".to_owned(),
+                    );
                 }
             }
         }
         let (sender, answer) = watch::channel(None);
         let thread = std::thread::Builder::new()
-            .name("stop key".to_owned())
+            .name("niri config".to_owned())
             .spawn(move || {
                 sender.send_replace(Some(read()));
             })
-            .map_err(|error| {
-                Checked::unknown(format!("start a thread to read niri's config: {error}"))
-            })?;
+            .map_err(|error| format!("start a thread to read niri's config: {error}"))?;
         let awaited = Awaited {
             answer,
             due: now + deadline,
@@ -195,10 +256,6 @@ impl Reader {
         drop(flight);
         Ok(awaited)
     }
-}
-
-fn no_answer() -> Checked {
-    Checked::unknown("the thread reading niri's config ended without an answer")
 }
 
 /// The bind to add inside `binds`, for the binary at `program`.
@@ -232,12 +289,8 @@ pub(crate) fn own_program() -> PathBuf {
 /// Reads niri `pid`'s start under `proc_root`, then its config, with `system` as the
 /// config niri falls back to.
 fn inspect(proc_root: &Path, pid: u32, system: &Path) -> Checked {
-    let started = match Started::read(proc_root, pid) {
-        Ok(started) => started,
-        Err(error) => return Checked::unknown(format!("read niri's process (PID {pid}): {error}")),
-    };
-    let main = match locate(&started, system) {
-        Ok(main) => main,
+    let (started, main) = match start_and_config(proc_root, pid, system) {
+        Ok(found) => found,
         Err(error) => return Checked::unknown(error),
     };
     let spawner = Spawner {
@@ -248,8 +301,37 @@ fn inspect(proc_root: &Path, pid: u32, system: &Path) -> Checked {
     };
     match scan(&main, spawner, &mut Host) {
         Ok(scan) => scan.checked(&main),
-        Err(error) => Checked::unknown(format!("{error}, so niri wouldn't load it as it is")),
+        Err(error) => Checked::unknown(refused(&error)),
     }
+}
+
+/// The keys niri `pid` keeps for itself, from the same files as `inspect`.
+fn keys(proc_root: &Path, pid: u32, system: &Path) -> Result<Shortcuts, String> {
+    let (started, main) = start_and_config(proc_root, pid, system)?;
+    let home = started.home.as_deref().map(Path::new);
+    let found = walk(&main, home, &mut Host).map_err(|error| refused(&error))?;
+    // A later bind for a key only changes what the key does, so every bind counts.
+    let replaced = found.replaced.iter().map(|(bind, _)| bind);
+    let bound = found.binds.iter().chain(replaced);
+    found
+        .sections
+        .shortcuts(bound.map(|bind| bind.shown.as_str()), started.nested)
+}
+
+fn refused(error: &str) -> String {
+    format!("{error}, so niri wouldn't load it as it is")
+}
+
+/// How niri `pid` was started, and the config it loaded.
+fn start_and_config(
+    proc_root: &Path,
+    pid: u32,
+    system: &Path,
+) -> Result<(Started, PathBuf), String> {
+    let started = Started::read(proc_root, pid)
+        .map_err(|error| format!("read niri's process (PID {pid}): {error}"))?;
+    let main = locate(&started, system)?;
+    Ok((started, main))
 }
 
 /// What niri was started with that says where its config is.
@@ -264,6 +346,8 @@ struct Started {
     /// Empty, it means niri's directory.
     path: Option<String>,
     cwd: Option<PathBuf>,
+    /// Whether niri runs in a window of another compositor.
+    nested: bool,
 }
 
 impl Started {
@@ -272,8 +356,19 @@ impl Started {
             procs::environ_var(proc_root, pid, name)
                 .map(|value| value.filter(|value| !value.is_empty()))
         };
+        let mut displays = Vec::new();
+        for name in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
+            displays.push(procs::environ_var(proc_root, pid, name)?.is_some());
+        }
+        let args = procs::args(proc_root, pid)?;
+        // With `--session`, niri drops these variables and runs on the hardware.
+        let session = args
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--session");
         Ok(Self {
-            args: procs::args(proc_root, pid)?,
+            nested: !session && displays.contains(&true),
+            args,
             niri_config: var("NIRI_CONFIG")?,
             xdg_config_home: var("XDG_CONFIG_HOME")?,
             home: var("HOME")?,
@@ -373,15 +468,19 @@ struct Written {
     /// The key as the config writes it.
     shown: String,
     file: PathBuf,
-    action: Option<kdl::Node>,
+    /// What it does when pressed and when released.
+    actions: Vec<kdl::Node>,
 }
 
 impl Written {
     /// The bind, with what its action runs as niri would start it.
     fn read(self, spawner: Spawner<'_>, disk: &impl Executable) -> Bind {
         let runs = self
-            .action
-            .map_or(Runs::Other, |action| binds::runs(&action, spawner, disk));
+            .actions
+            .iter()
+            .map(|action| binds::runs(action, spawner, disk))
+            .find(|runs| *runs != Runs::Other)
+            .unwrap_or(Runs::Other);
         Bind {
             shown: self.shown,
             file: self.file,
@@ -489,26 +588,13 @@ impl Scan {
 /// program before its config's `environment` changes it. An error is anything niri would
 /// refuse the config for, or a file not read.
 fn scan(main: &Path, spawner: Spawner<'_>, disk: &mut impl Disk) -> Result<Scan, String> {
-    let text = disk
-        .read(main)
-        .map_err(|error| format!("read {}: {error}", main.display()))?;
-    let mut walk = Walk {
-        home: spawner.home,
-        disk,
-        stack: vec![main.to_path_buf()],
-        binds: Vec::new(),
-        replaced: Vec::new(),
-        files: 1,
-        environment: Environment::default(),
-    };
-    walk.file(main, &text)?;
-    let Walk {
+    let Found {
         binds,
         replaced,
         files,
         environment,
         ..
-    } = walk;
+    } = walk(main, spawner.home, disk)?;
     let spawner = environment.apply(spawner);
     let disk = &*disk;
     Ok(Scan {
@@ -522,6 +608,21 @@ fn scan(main: &Path, spawner: Spawner<'_>, disk: &mut impl Disk) -> Result<Scan,
             .find(|(bind, _)| matches!(bind.runs, Runs::Stop(_))),
         files,
     })
+}
+
+/// Reads `main` and what it includes from `disk`, with niri's `home`, in document order.
+fn walk(main: &Path, home: Option<&Path>, disk: &mut impl Disk) -> Result<Found, String> {
+    let text = disk
+        .read(main)
+        .map_err(|error| format!("read {}: {error}", main.display()))?;
+    let mut walk = Walk {
+        home,
+        disk,
+        stack: vec![main.to_path_buf()],
+        found: Found::default(),
+    };
+    walk.file(main, &text)?;
+    Ok(walk.found)
 }
 
 /// What the config's `environment` sections, the last one winning, do to the variables
@@ -582,28 +683,42 @@ impl Environment {
     }
 }
 
+/// What the files read so far hold.
+#[derive(Debug, Default)]
+struct Found {
+    /// The binds in effect, in document order.
+    binds: Vec<Written>,
+    /// Binds a later bind for the same key replaced, each with the file that replaced it.
+    replaced: Vec<(Written, PathBuf)>,
+    files: usize,
+    environment: Environment,
+    sections: Sections,
+}
+
 struct Walk<'a, D> {
     /// niri's `HOME`, for `~/` in an include.
     home: Option<&'a Path>,
     disk: &'a mut D,
     /// The file being read and those that include it, outermost first.
     stack: Vec<PathBuf>,
-    /// The binds in effect so far, in document order.
-    binds: Vec<Written>,
-    /// Binds a later bind for the same key replaced, each with the file that replaced it.
-    replaced: Vec<(Written, PathBuf)>,
-    files: usize,
-    environment: Environment,
+    found: Found,
 }
 
 impl<D: Disk> Walk<'_, D> {
     fn file(&mut self, path: &Path, text: &str) -> Result<(), String> {
+        self.found.files += 1;
         let nodes = kdl::parse(text).map_err(|error| format!("{}: {error}", path.display()))?;
         for node in &nodes {
             match node.name.as_str() {
                 "include" => self.include(path, node)?,
                 "binds" => self.binds(path, node)?,
-                "environment" => self.environment.section(node),
+                "environment" => self.found.environment.section(node),
+                "recent-windows" => self.found.sections.recent_windows(node),
+                "input" => self
+                    .found
+                    .sections
+                    .input(node)
+                    .map_err(|error| format!("{}: {error}", path.display()))?,
                 _ => {}
             }
         }
@@ -625,16 +740,17 @@ impl<D: Disk> Walk<'_, D> {
                 key,
                 shown: bind.name.clone(),
                 file: path.to_path_buf(),
-                action: bind.children.first().cloned(),
+                actions: actions(bind),
             });
         }
-        let (replaced, kept): (Vec<Written>, Vec<Written>) = std::mem::take(&mut self.binds)
+        let (replaced, kept): (Vec<Written>, Vec<Written>) = std::mem::take(&mut self.found.binds)
             .into_iter()
             .partition(|earlier| binds.iter().any(|bind| bind.key == earlier.key));
-        self.replaced
+        self.found
+            .replaced
             .extend(replaced.into_iter().map(|bind| (bind, path.to_path_buf())));
-        self.binds = kept;
-        self.binds.extend(binds);
+        self.found.binds = kept;
+        self.found.binds.extend(binds);
         Ok(())
     }
 
@@ -665,7 +781,6 @@ impl<D: Disk> Walk<'_, D> {
             }
             Err(error) => return Err(format!("read {}: {error}", path.display())),
         };
-        self.files += 1;
         self.stack.push(path.clone());
         let read = self.file(&path, &text);
         self.stack.pop();
@@ -684,6 +799,17 @@ impl<D: Disk> Walk<'_, D> {
         let dir = from.parent().unwrap_or_else(|| Path::new("/"));
         Ok(dir.join(target))
     }
+}
+
+/// A bind's actions: its one child, or what its `press` and `release` hold.
+fn actions(bind: &kdl::Node) -> Vec<kdl::Node> {
+    bind.children
+        .iter()
+        .flat_map(|child| match child.name.as_str() {
+            "press" | "release" => child.children.clone(),
+            _ => vec![child.clone()],
+        })
+        .collect()
 }
 
 /// A file's text, unless it is larger than `MAX_FILE` or isn't UTF-8.
@@ -755,6 +881,7 @@ mod tests {
             STOP.to_owned(),
             r#"Mod+Shift+Escape { spawn "niri-computer-use" "stop"; }"#.to_owned(),
             r#"Mod+Shift+Escape { spawn-sh "niri-computer-use stop"; }"#.to_owned(),
+            r#"Mod+Shift+Escape { release { spawn "niri-computer-use" "stop"; }; press { close-window; }; }"#.to_owned(),
             r#"Mod+Shift+Escape { spawn-sh "~/.local/bin/niri-computer-use stop && notify-send stopped"; }"#.to_owned(),
             r#"Mod+Shift+Escape { spawn-sh "\"$HOME/.local/bin/niri-computer-use\" stop"; }"#.to_owned(),
         ] {
@@ -1006,6 +1133,7 @@ include "~/extra/more.kdl"
             home: Some(home.display().to_string()),
             path: None,
             cwd: Some(dir.clone()),
+            nested: false,
         };
         let at = |process: &Started| locate(process, &system);
 
@@ -1079,6 +1207,44 @@ include "~/extra/more.kdl"
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // niri keeps the keys of every file it loads; which modifier `Mod` is depends on
+    // whether it was started inside another compositor.
+    #[test]
+    fn reads_the_keys_niri_keeps_from_every_file() {
+        let dir = crate::test_support::fresh_dir("stop-key-keys");
+        let process = dir.join("proc/40");
+        std::fs::create_dir_all(&process).unwrap();
+        let config = dir.join("niri.kdl");
+        std::fs::write(&config, "include \"more.kdl\"\nbinds { Mod+T { quit; }; }").unwrap();
+        std::fs::write(dir.join("more.kdl"), "binds { F9 { quit; }; }").unwrap();
+        let args = |session: &str| format!("niri\0{session}-c\0{}\0", config.display());
+        std::fs::write(
+            process.join("environ"),
+            "HOME=/nowhere\0WAYLAND_DISPLAY=w\0",
+        )
+        .unwrap();
+        let taken = |sym, modifiers| {
+            let key = shortcuts::Pressed {
+                modified: sym,
+                raw: vec![sym],
+                modifiers,
+            };
+            keys(&dir.join("proc"), 40, &dir.join("none.kdl"))
+                .map(|keys| keys.takes(&key).is_some())
+        };
+        let (t, f9) = (xkbcommon::xkb::Keysym::t, xkbcommon::xkb::Keysym::F9);
+        std::fs::write(process.join("cmdline"), args("")).unwrap();
+        assert_eq!(taken(f9, 0), Ok(true));
+        assert_eq!(taken(t, binds::ALT), Ok(true));
+        assert_eq!(taken(t, binds::SUPER), Ok(false));
+        std::fs::write(process.join("cmdline"), args("--session\0")).unwrap();
+        assert_eq!(taken(t, binds::SUPER), Ok(true));
+        assert_eq!(taken(t, binds::ALT), Ok(false));
+        std::fs::write(dir.join("more.kdl"), "binds { NotAKey { quit; }; }").unwrap();
+        assert!(taken(t, 0).unwrap_err().contains("NotAKey"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn a_failed_config_load_or_no_niri_is_unknown() {
         let reader = Reader::default();
@@ -1091,7 +1257,7 @@ include "~/extra/more.kdl"
     }
 
     /// Waits up to five seconds for `reader`'s read to end.
-    async fn ended(reader: &Reader) {
+    async fn ended(reader: &Reader<Checked>) {
         let phase = || {
             reader
                 .flight
@@ -1138,7 +1304,7 @@ include "~/extra/more.kdl"
             open.send(()).unwrap();
         };
         let (first, second, ()) = tokio::join!(first, second, opened);
-        assert_eq!(first, Checked::unknown("first"));
+        assert_eq!(first, Ok(Checked::unknown("first")));
         assert_eq!(second, first);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
@@ -1153,14 +1319,16 @@ include "~/extra/more.kdl"
         let deadline = Duration::from_millis(50);
         let first = reader
             .off_thread(deadline, counted(&runs, stuck, "stuck"))
-            .await;
-        assert!(first.detail.contains("took longer than 50ms"), "{first:?}");
+            .await
+            .unwrap_err();
+        assert!(first.contains("took longer than 50ms"), "{first:?}");
         for _ in 0..20 {
             let (_, never) = std::sync::mpsc::channel();
             let later = reader
                 .off_thread(Duration::from_secs(5), counted(&runs, never, "later"))
-                .await;
-            assert!(later.detail.contains("hasn't ended"), "{later:?}");
+                .await
+                .unwrap_err();
+            assert!(later.contains("hasn't ended"), "{later:?}");
         }
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         release.send(()).unwrap();
@@ -1168,7 +1336,7 @@ include "~/extra/more.kdl"
         let after = reader
             .off_thread(Duration::from_secs(5), Checked::unread)
             .await;
-        assert_eq!(after, Checked::unread());
+        assert_eq!(after, Ok(Checked::unread()));
     }
 
     // A read not ended by its deadline counts as stuck from that instant on, the instant
@@ -1178,7 +1346,7 @@ include "~/extra/more.kdl"
         let (release, stuck) = std::sync::mpsc::channel::<()>();
         let (_, answer) = watch::channel(None);
         let due = Instant::now() + Duration::from_secs(60);
-        let flight = Flight {
+        let flight: Flight<Checked> = Flight {
             thread: std::thread::spawn(move || {
                 stuck.recv().ok();
             }),

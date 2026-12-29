@@ -9,7 +9,8 @@ use std::path::Path;
 use super::environment::SWAP_INTERVAL;
 
 /// The nested niri's config: no startup commands, no binds of its own (the host's stop key
-/// is the host's), no animations, so the agent's screenshots settle at once, and no
+/// is the host's) and no window switcher, whose keys niri would keep from the apps, no
+/// animations, so the agent's screenshots settle at once, and no
 /// Xwayland, whose X11 sockets are shared by every session in `/tmp/.X11-unix`. The swap
 /// interval switches niri gets are taken back out of what it starts.
 pub(crate) fn niri() -> String {
@@ -28,6 +29,10 @@ xwayland-satellite {{
 }}
 
 animations {{
+    off
+}}
+
+recent-windows {{
     off
 }}
 

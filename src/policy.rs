@@ -1144,7 +1144,7 @@ pub(crate) enum ActionGate {
     Gated(&'static str),
 }
 
-/// Sorts niri 26.04's actions into the ones that only change niri's layout, focus or views
+/// Sorts niri 26.12's actions into the ones that only change niri's layout, focus or views
 /// and the ones that run programs, write files or change state outside niri's layout.
 #[expect(
     clippy::too_many_lines,
@@ -1183,12 +1183,33 @@ pub(crate) const fn action_gate(action: &Action) -> ActionGate {
         | Action::DebugToggleDamage { .. } => {
             ActionGate::Gated("it changes niri's debug rendering, not the layout or focus")
         }
+        Action::ForceSendFrameCallbacks { .. } => {
+            ActionGate::Gated("it wakes every app's drawing for debugging, not the layout or focus")
+        }
+        Action::ChangeVt { .. } => {
+            ActionGate::Gated("it switches the user's screen to another virtual terminal")
+        }
+        Action::ToggleTouchpad { .. } => {
+            ActionGate::Gated("it turns the user's touchpad off or on")
+        }
         Action::DoScreenTransition { .. } => ActionGate::Gated(
             "it freezes what the user sees on every output, and in screencasts, for up to 65 s",
         ),
         Action::CloseWindow { .. }
         | Action::FullscreenWindow { .. }
+        | Action::SetWindowFullscreen { .. }
+        | Action::UnsetWindowFullscreen { .. }
         | Action::ToggleWindowedFullscreen { .. }
+        | Action::SetWindowedFullscreen { .. }
+        | Action::UnsetWindowedFullscreen { .. }
+        | Action::SetWindowMaximizedToEdges { .. }
+        | Action::UnsetWindowMaximizedToEdges { .. }
+        | Action::FocusPanelNext { .. }
+        | Action::FocusPanelPrevious { .. }
+        | Action::MoveWindowToNewWorkspaceBelow { .. }
+        | Action::MoveWindowToNewWorkspaceAbove { .. }
+        | Action::MoveColumnToNewWorkspaceBelow { .. }
+        | Action::MoveColumnToNewWorkspaceAbove { .. }
         | Action::FocusWindow { .. }
         | Action::FocusWindowInColumn { .. }
         | Action::FocusWindowPrevious { .. }
@@ -2101,6 +2122,9 @@ app_id = "foot"
             json!({"DebugToggleOpaqueRegions": {}}),
             json!({"DebugToggleDamage": {}}),
             json!({"DoScreenTransition": {"delay_ms": 65535}}),
+            json!({"ChangeVt": {"vt": 2}}),
+            json!({"ToggleTouchpad": {}}),
+            json!({"ForceSendFrameCallbacks": {}}),
         ] {
             assert!(
                 matches!(action_gate(&action(gated.clone())), ActionGate::Gated(_)),
@@ -2116,6 +2140,8 @@ app_id = "foot"
             json!({"FocusWorkspace": {"reference": {"Index": 2}}}),
             json!({"SetWorkspaceName": {"name": "demo", "workspace": null}}),
             json!({"ToggleOverview": {}}),
+            json!({"SetWindowFullscreen": {"id": 12}}),
+            json!({"UnsetWindowMaximizedToEdges": {"id": null}}),
         ] {
             assert_eq!(
                 action_gate(&action(allowed.clone())),

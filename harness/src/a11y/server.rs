@@ -382,9 +382,13 @@ impl Checks<'_, '_> {
     /// reports its workspace shown or not; returns the window's place as niri reports it.
     fn workspace_shown(&mut self, window: u64, shown: bool) -> Result<Option<(f64, f64)>> {
         let action = if shown {
-            Action::FocusWorkspaceUp {}
+            Action::FocusWorkspaceUp {
+                skip_animation: false,
+            }
         } else {
-            Action::FocusWorkspaceDown {}
+            Action::FocusWorkspaceDown {
+                skip_animation: false,
+            }
         };
         self.session.request(&Request::Action(action))?;
         self.session

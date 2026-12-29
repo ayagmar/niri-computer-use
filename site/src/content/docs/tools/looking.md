@@ -24,8 +24,8 @@ No arguments. The readiness report, also printed by `niri-computer-use status`:
 | `engine.unscoped` | why a shared engine has no scope of its own: what `systemd-run` said when it failed, or that it hung and was killed; null otherwise |
 | `display_error` | null when the Wayland display is niri's right now, checked on every call; otherwise why input, screenshots and clipboard reads are refused, such as [`session_mismatch`](../../reference/errors/#session_mismatch) |
 | `discovery.warning` | null, or why the given variables might not fit together, such as `NIRI_SOCKET` outside `XDG_RUNTIME_DIR` |
-| `niri.version` | niri's version string, such as `26.04 (8ed0da4)` |
-| `niri.ipc_crate` | the `niri-ipc` version this build uses, `26.4.0` |
+| `niri.version` | niri's version string, such as `26.12 (916ab0a)` |
+| `niri.ipc_crate` | the `niri-ipc` version this build uses, `26.12.0` |
 | `niri.compat` | `ok` when the major and minor versions match, `patch_warning` when only the patch differs, `read_only` otherwise, and null when niri's version can't be read |
 | `niri.event_stream` | `connected`, `disconnected`, or `schema_incompatible` after niri sent two events this build can't parse (screencast and `TouchpadToggled` events don't count: the server doesn't read them) or one that `niri-ipc`'s state panics on; null from the `status` subcommand, which opens no stream |
 | `niri.error` | why niri's version couldn't be read, as `{"error", "detail"}` with an [error name](../../reference/errors/), or null |

@@ -1,9 +1,10 @@
 //! Native modifiers shared with a pointer gesture's single dirty marker.
 
-use super::{Input, keyboard::parse_combo, keymap::held_mask, native};
+use super::{Input, keyboard::parse_combo, keymap::held_mask, native, shortcuts};
 use crate::control::marker::Native;
 use crate::error::{CallError, ErrorName, ToolError};
 use crate::niri::{self, Socket, keyboard::Keyboard, waiter::View};
+use crate::stop_key::shortcuts::Gesture;
 
 #[derive(Debug)]
 pub(super) struct Held {
@@ -34,6 +35,7 @@ impl Held {
         input: Input<'_>,
         view: &View,
         keys: &[String],
+        gesture: Option<Gesture>,
     ) -> Result<Option<Self>, CallError> {
         if keys.is_empty() {
             return Ok(None);
@@ -48,7 +50,11 @@ impl Held {
         })?;
         let combo = format!("{}+a", keys.join("+"));
         let names = parse_combo(&combo).map_err(CallError::InvalidArguments)?.0;
-        let mask = held_mask(keyboard.map()?, &names)?;
+        let map = keyboard.map()?;
+        let mask = held_mask(map, &names)?;
+        if let Some(gesture) = gesture {
+            shortcuts::check_gesture(input, map, mask, gesture).await?;
+        }
         Ok(Some(Self {
             keyboard,
             socket: input.niri.socket.clone(),

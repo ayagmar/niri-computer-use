@@ -436,6 +436,7 @@ pub(crate) async fn focus_workspace(niri: Niri<'_>, id: u64) -> Result<Outcome, 
     let before = waiter.view().focused_window();
     let action = Action::FocusWorkspace {
         reference: WorkspaceReferenceArg::Id(id),
+        skip_animation: false,
     };
     if let Some(lost) = send(niri, action).await? {
         return Ok(lost);

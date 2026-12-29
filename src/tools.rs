@@ -456,7 +456,7 @@ struct LaunchArgs {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 struct NiriActionArgs {
-    /// One niri-ipc 26.4 `Action`, its name the only key, such as `{"FullscreenWindow":
+    /// One niri-ipc 26.12 `Action`, its name the only key, such as `{"FullscreenWindow":
     /// {"id": 12}}`, `{"SetWindowWidth": {"id": 12, "change": {"SetFixed": 1600}}}` or
     /// `{"ToggleWindowFloating": {"id": null}}` (the focused window).
     action: serde_json::Map<String, Value>,
@@ -1119,7 +1119,7 @@ impl Server {
 
     /// Sends one niri action for layout and compositor actions with no tool here:
     /// fullscreen, floating, widths and heights, columns, moving windows between
-    /// workspaces, the overview. niri's keybinds don't fire from `key`. Prefer `focus`,
+    /// workspaces, the overview. `key` runs no niri keybind. Prefer `focus`,
     /// `close_window` and `launch` where they fit. For an action on one window (the one
     /// named, or the focused one), `observed` is `changed`, `unchanged` (within a second)
     /// or `closed`, with its state in `window`; niri has no fullscreen flag. Other actions
@@ -1353,8 +1353,8 @@ impl Server {
     }
 
     /// Presses key combinations in the focused app, in order, such as `["ctrl+l"]` or
-    /// `["Down", "Down", "Return"]`. They reach the app, not niri: niri's keybinds don't
-    /// fire from them. `expect` must name the focused window or app. `observed` is `sent`,
+    /// `["Down", "Down", "Return"]`. They reach the app, not niri: a key niri has
+    /// bound is `refused` on niri 26.12. `expect` must name the focused window or app. `observed` is `sent`,
     /// or `interrupted` if focus moved, even after the last key: the rest isn't
     /// pressed and `pressed` counts what was.
     #[tool(

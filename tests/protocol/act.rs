@@ -652,7 +652,8 @@ async fn focusing_a_workspace_waits_for_the_workspace() {
                 matches!(
                     action,
                     Action::FocusWorkspace {
-                        reference: WorkspaceReferenceArg::Id(2)
+                        reference: WorkspaceReferenceArg::Id(2),
+                        skip_animation: false,
                     }
                 ),
                 "{action:?}"

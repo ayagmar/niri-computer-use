@@ -376,6 +376,7 @@ pub(crate) fn output(name: &str, logical: Option<(i32, i32, u32, u32, f64)>) -> 
         is_custom_mode: false,
         vrr_supported: false,
         vrr_enabled: false,
+        max_bpc: None,
         logical: logical.map(|(x, y, width, height, scale)| LogicalOutput {
             x,
             y,

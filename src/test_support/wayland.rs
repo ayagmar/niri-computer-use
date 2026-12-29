@@ -205,6 +205,8 @@ enum Command {
 /// What runs when niri next gets a `FocusedWindow` request (`Compositor::on_focus_request`),
 /// and how long niri then takes to answer it (`Compositor::answer_focus_late`).
 type Asked = Arc<Mutex<Option<(Hook, Duration)>>>;
+/// What niri answers `Version` with.
+type Version = Arc<Mutex<&'static str>>;
 
 /// What a test runs at a virtual key press (`Compositor::on_press`).
 pub(crate) struct Hook(Box<dyn FnOnce() + Send>);
@@ -225,6 +227,7 @@ pub(crate) struct Compositor {
     focused: Arc<Mutex<Reply>>,
     /// What runs when niri next gets a `FocusedWindow` request, before it answers.
     asked: Asked,
+    version: Version,
     commands: Option<mpsc::UnboundedSender<(Command, oneshot::Sender<()>)>>,
     /// What the event stream sends after its initial events.
     events: broadcast::Sender<Event>,
@@ -261,6 +264,8 @@ impl Compositor {
         let answered = Arc::clone(&focused);
         let asked = Arc::new(Mutex::new(None));
         let hooked = Arc::clone(&asked);
+        let version = Arc::new(Mutex::new("26.04 (fake)"));
+        let named = Arc::clone(&version);
         let (events, _) = broadcast::channel(16);
         let reported = events.clone();
         let thread = std::thread::spawn(move || {
@@ -271,7 +276,7 @@ impl Compositor {
                 .block_on(serve(
                     listeners,
                     state,
-                    (answered, hooked, reported, outputs),
+                    (answered, hooked, reported, outputs, named),
                     received,
                 ));
         });
@@ -281,6 +286,7 @@ impl Compositor {
             seen,
             focused,
             asked,
+            version,
             commands: Some(commands),
             events,
             thread: Some(thread),
@@ -291,8 +297,8 @@ impl Compositor {
         &self.display
     }
 
-    /// niri's socket: it answers the keyboard layouts, the outputs and the focused window,
-    /// and serves the event stream.
+    /// niri's socket: it answers the keyboard layouts, the outputs, the focused window and
+    /// its version, 26.04 unless `upgrade` ran, and serves the event stream.
     pub(crate) fn niri_socket(&self) -> crate::niri::Socket {
         crate::niri::Socket::at(self.socket.clone())
     }
@@ -304,6 +310,19 @@ impl Compositor {
             display: crate::niri::Display::new(Ok(self.display.clone())),
             ..super::niri_env(dir)
         }
+    }
+
+    /// Makes the fake a niri 26.12 running `config`, with its process, which is the test's,
+    /// under `dir`'s `proc`.
+    pub(crate) fn upgrade(&self, dir: &Path, config: &str) {
+        let path = dir.join("niri.kdl");
+        std::fs::write(&path, config).unwrap();
+        let process = dir.join("proc").join(std::process::id().to_string());
+        std::fs::create_dir_all(&process).unwrap();
+        let args = format!("niri\0--session\0-c\0{}\0", path.display());
+        std::fs::write(process.join("cmdline"), args).unwrap();
+        std::fs::write(process.join("environ"), "HOME=/nowhere\0").unwrap();
+        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = "26.12 (fake)";
     }
 
     /// What the fake was sent so far.
@@ -460,11 +479,12 @@ async fn serve(
         std::os::unix::net::UnixListener,
     ),
     mut state: State,
-    (focused, asked, events, outputs): (
+    (focused, asked, events, outputs, version): (
         Arc<Mutex<Reply>>,
         Asked,
         broadcast::Sender<Event>,
         Outputs,
+        Version,
     ),
     mut commands: mpsc::UnboundedReceiver<(Command, oneshot::Sender<()>)>,
 ) {
@@ -491,7 +511,8 @@ async fn serve(
                 let group = state.group;
                 let focused = focused.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let outputs = outputs.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                let answered = (focused, Arc::clone(&asked), events.subscribe(), outputs);
+                let version = *version.lock().unwrap_or_else(PoisonError::into_inner);
+                let answered = (focused, Arc::clone(&asked), events.subscribe(), outputs, version);
                 tokio::spawn(answer(accepted.unwrap().0, group, answered));
             }
             ready = readable.readable() => {
@@ -526,6 +547,7 @@ pub(crate) fn output() -> Output {
         is_custom_mode: false,
         vrr_supported: false,
         vrr_enabled: false,
+        max_bpc: None,
         logical: Some(LogicalOutput {
             x: 0,
             y: 0,
@@ -538,7 +560,7 @@ pub(crate) fn output() -> Output {
 }
 
 /// niri's keyboard layouts, with `group` active.
-fn layouts(group: u32) -> KeyboardLayouts {
+pub(crate) fn layouts(group: u32) -> KeyboardLayouts {
     KeyboardLayouts {
         names: vec!["first".into(), "second".into()],
         current_idx: u8::try_from(group).unwrap(),
@@ -600,7 +622,13 @@ fn focused_window(id: u64) -> Window {
 async fn answer(
     stream: tokio::net::UnixStream,
     group: u32,
-    (focused, asked, mut events, outputs): (Reply, Asked, broadcast::Receiver<Event>, Vec<Output>),
+    (focused, asked, mut events, outputs, version): (
+        Reply,
+        Asked,
+        broadcast::Receiver<Event>,
+        Vec<Output>,
+        &str,
+    ),
 ) {
     let (reader, mut writer) = stream.into_split();
     let mut line = String::new();
@@ -625,8 +653,10 @@ async fn answer(
             focused
         }
         Ok(Request::EventStream) => Ok(Response::Handled),
+        Ok(Request::Version) => Ok(Response::Version(version.to_owned())),
         _ => Err(
-            "the fake answers only KeyboardLayouts, Outputs, FocusedWindow and EventStream".into(),
+            "the fake answers only KeyboardLayouts, Outputs, FocusedWindow, Version and EventStream"
+                .into(),
         ),
     };
     let mut lines = vec![serde_json::to_string(&reply).unwrap()];

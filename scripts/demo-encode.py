@@ -366,7 +366,7 @@ def og(work, out, at):
         f'<text x="56" y="150" fill="{MUTED}" font-size="22">niri-computer-use</text>\n'
         f"{lines}"
         f'<text x="56" y="420" fill="{AMBER}" font-size="28" font-weight="700">One key takes it back.</text>\n'
-        f'<text x="56" y="500" fill="{MUTED}" font-size="20">An MCP server for niri 26.04</text>\n'
+        f'<text x="56" y="500" fill="{MUTED}" font-size="20">An MCP server for niri</text>\n'
         "</svg>\n"
     )
     run(["rsvg-convert", "-o", str(out / "og.png"), str(svg)], 30)
