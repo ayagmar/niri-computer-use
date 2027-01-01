@@ -149,6 +149,11 @@ impl Waiter {
         &self.view
     }
 
+    /// The updates from now on, for a reader of its own.
+    pub(crate) fn later(&self) -> broadcast::Receiver<Update> {
+        self.updates.resubscribe()
+    }
+
     /// How many updates have arrived that the view hasn't taken yet.
     pub(crate) fn queued(&self) -> usize {
         self.updates.len()

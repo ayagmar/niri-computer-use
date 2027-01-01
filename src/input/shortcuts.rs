@@ -22,10 +22,15 @@ async fn kept(input: Input<'_>) -> Result<Option<Shortcuts>, ToolError> {
 }
 
 /// Refuses `plan`, made from the compositor's keymap `map`, when niri would run one of its
-/// keys as a shortcut.
-pub(super) async fn check_keys(input: Input<'_>, map: &str, plan: &Plan) -> Result<(), CallError> {
+/// keys as a shortcut. Says whether niri takes a virtual keyboard's input as a real one's,
+/// its layout included.
+pub(super) async fn check_keys(
+    input: Input<'_>,
+    map: &str,
+    plan: &Plan,
+) -> Result<bool, CallError> {
     let Some(kept) = kept(input).await? else {
-        return Ok(());
+        return Ok(false);
     };
     for key in pressed(map, plan)? {
         if let Some(bind) = kept.takes(&key) {
@@ -34,7 +39,7 @@ pub(super) async fn check_keys(input: Input<'_>, map: &str, plan: &Plan) -> Resu
             )));
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Refuses a gesture niri would act on itself with the modifiers `mask` of `map` held.

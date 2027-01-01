@@ -146,7 +146,8 @@ impl From<Output> for OutputSummary {
 }
 
 /// The keyboard layout niri has active right now, as an index into its layouts: the one
-/// the user's own keys type in. A virtual keyboard's group doesn't move it.
+/// the user's own keys type in. On niri 26.12 a virtual keyboard's modifiers move it to the
+/// group they carry, so ask before sending any; on 26.04 they don't.
 pub(crate) async fn keyboard_group(socket: &Socket) -> Result<u32, ToolError> {
     let Response::KeyboardLayouts(layouts) =
         request::send(known(socket)?, &Request::KeyboardLayouts).await?

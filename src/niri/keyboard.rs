@@ -33,7 +33,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
 
-use super::wayland::{DEADLINE, Synced, connect, roundtrip, upstream};
+use super::wayland::{DEADLINE, Synced, connect, dispatch_until, roundtrip, upstream};
 use crate::error::ToolError;
 use crate::input::keymap::serialized;
 
@@ -70,6 +70,13 @@ struct State {
     /// The last map niri sent, serialized: what clients hold. `None` before any, or when
     /// it didn't compile.
     clients: Option<String>,
+    /// That map, when it is the echo of an extension.
+    echo: Option<Map>,
+    /// The extensions this device uploaded, serialized.
+    uploaded: Vec<String>,
+    /// The layout this device last sent with keys while it held one, and the one it let go in,
+    /// another if the user switched meanwhile.
+    sent_in: Vec<u32>,
 }
 
 #[derive(Debug)]
@@ -78,12 +85,24 @@ pub(crate) struct Keyboard {
     queue: EventQueue<State>,
     state: State,
     readable: AsyncFd<OwnedFd>,
+    seat: WlSeat,
+    manager: ZwpVirtualKeyboardManagerV1,
     device: ZwpVirtualKeyboardV1,
     pressed: Vec<u32>,
 }
 
 impl Keyboard {
     pub(crate) async fn bind(display: &Path, pid: u32) -> Result<Self, ToolError> {
+        Self::bind_past(display, pid, &[]).await
+    }
+
+    /// `bind`, which takes echoes of `maps`, extensions other keyboards uploaded, for what they
+    /// are. While one is the seat's (`has_echo`), the keyboard has no base map yet.
+    pub(crate) async fn bind_past(
+        display: &Path,
+        pid: u32,
+        maps: &[String],
+    ) -> Result<Self, ToolError> {
         let connection = connect(display, pid).await?;
         let fd = connection
             .backend()
@@ -99,7 +118,10 @@ impl Keyboard {
         let mut queue = connection.new_event_queue();
         let handle = queue.handle();
         let registry = connection.display().get_registry(&handle, ());
-        let mut state = State::default();
+        let mut state = State {
+            echoes: maps.to_vec(),
+            ..State::default()
+        };
         roundtrip(
             &connection,
             &mut queue,
@@ -132,21 +154,24 @@ impl Keyboard {
             Instant::now() + DEADLINE,
         )
         .await?;
-        let Some(base) = state.uploading() else {
+        let device = manager.create_virtual_keyboard(&seat, &handle, ());
+        if let Some(base) = state.uploading() {
+            device.keymap(1, base.file.as_fd(), base.size);
+        } else if state.echo.is_none() {
             return Err(upstream(
                 state
                     .error
                     .as_deref()
                     .unwrap_or("niri supplied no keyboard keymap"),
             ));
-        };
-        let device = manager.create_virtual_keyboard(&seat, &handle, ());
-        device.keymap(1, base.file.as_fd(), base.size);
+        }
         Ok(Self {
             connection,
             queue,
             state,
             readable,
+            seat,
+            manager,
             device,
             pressed: Vec::new(),
         })
@@ -203,6 +228,57 @@ impl Keyboard {
         self.state.restored()
     }
 
+    /// The extensions this keyboard uploaded, serialized.
+    pub(crate) fn uploaded(&self) -> &[String] {
+        &self.state.uploaded
+    }
+
+    /// The layouts an echo of them may end in: the one the last keys left, and the one the
+    /// device let go in, which niri doesn't send on when the user had switched to it already.
+    pub(crate) fn sent_in(&self) -> &[u32] {
+        &self.state.sent_in
+    }
+
+    /// Whether the last map niri sent clients is the echo of an extension.
+    pub(crate) const fn has_echo(&self) -> bool {
+        self.state.echo.is_some()
+    }
+
+    /// That map then, serialized.
+    pub(crate) fn echo(&self) -> Option<&str> {
+        self.state.echo.as_ref()?.serialized.as_deref()
+    }
+
+    /// Waits until the last map niri sent clients is the echo of an extension, or with `echo`
+    /// false is none, and fails at `ends`.
+    pub(crate) async fn echoed(&mut self, echo: bool, ends: Instant) -> Result<(), ToolError> {
+        dispatch_until(
+            &mut self.queue,
+            &mut self.state,
+            &self.readable,
+            Some(ends),
+            |state| state.echo.is_some() == echo,
+        )
+        .await
+    }
+
+    /// Has niri 26.12 put its own map back in place of an echo, in the layout it kept, with
+    /// the keys the user holds: it does when the device whose map is the seat's goes. So a new
+    /// device takes the echo's map over, in the layout `group` niri has under it, and goes. All
+    /// of that is one write, so niri handles nothing in between.
+    pub(crate) async fn hand_back(&mut self, group: u32) -> Result<(), ToolError> {
+        let Some(echo) = &self.state.echo else {
+            return Ok(());
+        };
+        let device = self
+            .manager
+            .create_virtual_keyboard(&self.seat, &self.queue.handle(), ());
+        device.keymap(1, echo.file.as_fd(), echo.size);
+        device.modifiers(0, 0, 0, group);
+        device.destroy();
+        self.sync().await
+    }
+
     /// `put_back`, then the proof `restored` gives.
     pub(crate) async fn restore(&mut self, group: u32) -> Result<(), ToolError> {
         self.put_back(group).await?;
@@ -226,9 +302,33 @@ impl Keyboard {
         Ok(())
     }
 
-    pub(crate) fn modifiers(&self, depressed: u32, group: u32) -> Result<(), ToolError> {
-        self.device.modifiers(depressed, 0, 0, group);
+    /// Presses and lets go of `code` under `depressed` in layout `group`, then sends zero
+    /// modifiers in layout `active`, all in one write. niri handles what arrives together
+    /// before anything else, so on 26.12, where the device's layout is the seat's, it is never
+    /// seen in `group`: a switch the user makes meanwhile falls before the key or after it.
+    pub(crate) fn tap(
+        &mut self,
+        code: u32,
+        (depressed, group): (u32, u32),
+        active: u32,
+    ) -> Result<(), ToolError> {
+        self.send_modifiers(depressed, group);
+        self.device.key(0, code, 1);
+        self.device.key(0, code, 0);
+        self.send_modifiers(0, active);
         self.flush()
+    }
+
+    pub(crate) fn modifiers(&mut self, depressed: u32, group: u32) -> Result<(), ToolError> {
+        self.send_modifiers(depressed, group);
+        self.flush()
+    }
+
+    fn send_modifiers(&mut self, depressed: u32, group: u32) {
+        self.device.modifiers(depressed, 0, 0, group);
+        if self.state.extended() {
+            self.state.sent_in = vec![group];
+        }
     }
 
     fn flush(&self) -> Result<(), ToolError> {
@@ -258,13 +358,28 @@ impl Keyboard {
     }
 
     pub(crate) fn release_now(&mut self, codes: &[u32], group: u32) -> Result<(), ToolError> {
-        for &code in codes.iter().chain(&self.pressed).rev() {
-            self.device.key(0, code, 0);
-        }
+        self.lift(codes);
         self.device.modifiers(0, 0, 0, group);
+        if self.state.extended() && !self.state.sent_in.contains(&group) {
+            self.state.sent_in.push(group);
+        }
         self.flush()?;
         self.pressed.clear();
         Ok(())
+    }
+
+    /// Releases the keys still pressed and leaves the modifiers and the layout as they are.
+    pub(crate) fn lift_now(&mut self) -> Result<(), ToolError> {
+        self.lift(&[]);
+        self.flush()?;
+        self.pressed.clear();
+        Ok(())
+    }
+
+    fn lift(&self, codes: &[u32]) {
+        for &code in codes.iter().chain(&self.pressed).rev() {
+            self.device.key(0, code, 0);
+        }
     }
 }
 
@@ -297,8 +412,23 @@ impl State {
     /// Notes the extension `map` as installed, and its echo as this device's.
     fn extending(&mut self, map: &str) {
         let map = serialized(map).unwrap_or_else(|| map.to_owned());
-        self.echoes.push(map.clone());
+        self.expecting(&map);
+        if !self.uploaded.contains(&map) {
+            self.uploaded.push(map.clone());
+        }
         self.installed = Some(map);
+    }
+
+    /// Whether the device holds an extension.
+    fn extended(&self) -> bool {
+        let installed = self.installed.as_ref();
+        installed.is_some_and(|map| self.uploaded.contains(map))
+    }
+
+    fn expecting(&mut self, map: &str) {
+        if !self.echoes.iter().any(|known| known == map) {
+            self.echoes.push(map.to_owned());
+        }
     }
 
     /// Classifies a map niri sent: an echo of a map this device installed, the base
@@ -306,6 +436,7 @@ impl State {
     /// clients' map unknown; the first map not compiling is an error.
     fn received(&mut self, map: Map) {
         self.clients.clone_from(&map.serialized);
+        self.echo = None;
         let Some(serialized) = &map.serialized else {
             if self.base.is_none() {
                 self.error =
@@ -313,7 +444,11 @@ impl State {
             }
             return;
         };
-        if self.installed.as_ref() == Some(serialized) || self.echoes.contains(serialized) {
+        if self.echoes.contains(serialized) {
+            self.echo = Some(map);
+            return;
+        }
+        if self.installed.as_ref() == Some(serialized) {
             return;
         }
         match &self.base {

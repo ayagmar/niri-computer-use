@@ -28,8 +28,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use niri_ipc::{
-    Event, KeyboardLayouts, LogicalOutput, Output, Reply, Request, Response, Transform, Window,
-    WindowLayout, Workspace,
+    Action, Event, KeyboardLayouts, LayoutSwitchTarget, LogicalOutput, Output, Reply, Request,
+    Response, Transform, Window, WindowLayout, Workspace,
 };
 use rustix::fs::{MemfdFlags, memfd_create};
 use tokio::io::unix::AsyncFd;
@@ -62,6 +62,8 @@ use xkbcommon::xkb;
 
 /// The output the fake offers, by name.
 pub(crate) const OUTPUT: &str = "FAKE-1";
+/// What the fake answers `Version` with once `upgrade` ran.
+const UPGRADED: &str = "26.12 (fake)";
 /// The `app_id` of the window niri's event stream has focused.
 pub(crate) const APP_ID: &str = "org.fake.Focused";
 
@@ -81,6 +83,9 @@ pub(crate) struct Seen {
     pub(crate) keys: Vec<(u32, bool)>,
     /// Modifiers sent to the focus: depressed mask and layout.
     pub(crate) modifiers: Vec<(u32, u32)>,
+    /// The layouts a virtual keyboard left niri in once niri had handled all that arrived at
+    /// once, where that differs from before: what niri's event stream reports.
+    pub(crate) switched: Vec<u32>,
     /// Buttons of virtual pointers: evdev code and whether pressed.
     pub(crate) buttons: Vec<(u32, bool)>,
     /// Every motion, press and wheel turn of virtual pointers, with the output each landed
@@ -180,6 +185,8 @@ enum Command {
     Switch(u32),
     /// A physical key: its evdev code.
     Physical(u32),
+    /// An input method sends a key back with this keymap (`Compositor::echo`).
+    Echo(String, u32),
     /// Another client copied this, or cleared the selection.
     Copy(Selection),
     /// Copies this once the next read of a selection the fake owns has begun.
@@ -257,7 +264,6 @@ impl Compositor {
             std::os::unix::net::UnixListener::bind(&socket).unwrap(),
         );
         let outputs = Arc::new(Mutex::new(outputs));
-        let state = State::new(Arc::clone(&seen), Arc::clone(&outputs));
         let focused = Arc::new(Mutex::new(Ok(Response::FocusedWindow(Some(
             focused_window(1),
         )))));
@@ -267,6 +273,12 @@ impl Compositor {
         let version = Arc::new(Mutex::new("26.04 (fake)"));
         let named = Arc::clone(&version);
         let (events, _) = broadcast::channel(16);
+        let state = State::new(
+            Arc::clone(&seen),
+            Arc::clone(&outputs),
+            Arc::clone(&version),
+            events.clone(),
+        );
         let reported = events.clone();
         let thread = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
@@ -313,7 +325,8 @@ impl Compositor {
     }
 
     /// Makes the fake a niri 26.12 running `config`, with its process, which is the test's,
-    /// under `dir`'s `proc`.
+    /// under `dir`'s `proc`. From then on a virtual keyboard's modifiers also switch niri's
+    /// own layout, as 26.12's do.
     pub(crate) fn upgrade(&self, dir: &Path, config: &str) {
         let path = dir.join("niri.kdl");
         std::fs::write(&path, config).unwrap();
@@ -322,7 +335,7 @@ impl Compositor {
         let args = format!("niri\0--session\0-c\0{}\0", path.display());
         std::fs::write(process.join("cmdline"), args).unwrap();
         std::fs::write(process.join("environ"), "HOME=/nowhere\0").unwrap();
-        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = "26.12 (fake)";
+        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = UPGRADED;
     }
 
     /// What the fake was sent so far.
@@ -341,6 +354,20 @@ impl Compositor {
     /// Switches niri to layout `group`.
     pub(crate) async fn switch(&self, group: u32) {
         self.send(Command::Switch(group)).await;
+    }
+
+    /// An input method's virtual keyboard sends a key back with `keymap`, serialized, on a niri
+    /// 26.12: that map becomes the seat's in its first layout, then `group`, and niri keeps the
+    /// layout that was active until something puts its own map back.
+    pub(crate) async fn echo(&self, keymap: &str, group: u32) {
+        self.send(Command::Echo(keymap.to_owned(), group)).await;
+    }
+
+    /// The user switches niri to layout `group`, which its event stream reports.
+    pub(crate) async fn user_switches(&self, group: u32) {
+        self.switch(group).await;
+        let idx = u8::try_from(group).unwrap();
+        self.event(Event::KeyboardLayoutSwitched { idx });
     }
 
     /// Presses and releases the physical key `code`.
@@ -495,6 +522,7 @@ async fn serve(
     let niri_listener = UnixListener::from_std(niri_listener).unwrap();
     let mut display = Display::<State>::new().unwrap();
     state.globals(&display.handle());
+    let (switch, mut switches) = mpsc::unbounded_channel();
     #[expect(
         deprecated,
         reason = "the AsyncFd owns its OwnedFd, so nothing can close or replace the descriptor while it is registered (RUSTSEC-2026-0386)"
@@ -513,12 +541,21 @@ async fn serve(
                 let outputs = outputs.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let version = *version.lock().unwrap_or_else(PoisonError::into_inner);
                 let answered = (focused, Arc::clone(&asked), events.subscribe(), outputs, version);
-                tokio::spawn(answer(accepted.unwrap().0, group, answered));
+                tokio::spawn(answer(accepted.unwrap().0, group, answered, switch.clone()));
             }
             ready = readable.readable() => {
                 let mut ready = ready.unwrap();
+                let before = state.group;
                 display.dispatch_clients(&mut state).unwrap();
+                if state.group != before {
+                    let group = state.group;
+                    state.seen().switched.push(group);
+                }
                 ready.clear_ready();
+            }
+            Some((group, done)) = switches.recv() => {
+                state.apply(&display.handle(), Command::Switch(group));
+                done.send(()).ok();
             }
             command = commands.recv() => {
                 let Some((command, done)) = command else { break };
@@ -616,6 +653,23 @@ fn focused_window(id: u64) -> Window {
     }
 }
 
+fn run_hook(asked: &Asked) {
+    let hook = asked.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some((Hook(hook), late)) = hook {
+        hook();
+        stall(late);
+    }
+}
+
+/// Where a client's layout switches go, each with a sender that says it's done.
+type Switch = mpsc::UnboundedSender<(u32, oneshot::Sender<()>)>;
+
+async fn switched(switch: &Switch, group: u32) {
+    let (done, handled) = oneshot::channel();
+    switch.send((group, done)).ok();
+    handled.await.ok();
+}
+
 /// Answers one niri request: the keyboard layouts, with `group` active, `outputs`, the
 /// focused window with `focused`, or the event stream, which then sends `events` and stays
 /// open.
@@ -629,6 +683,7 @@ async fn answer(
         Vec<Output>,
         &str,
     ),
+    switch: Switch,
 ) {
     let (reader, mut writer) = stream.into_split();
     let mut line = String::new();
@@ -645,17 +700,19 @@ async fn answer(
                 .collect(),
         )),
         Ok(Request::FocusedWindow) => {
-            let hook = asked.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some((Hook(hook), late)) = hook {
-                hook();
-                stall(late);
-            }
+            run_hook(&asked);
             focused
         }
         Ok(Request::EventStream) => Ok(Response::Handled),
+        Ok(Request::Action(Action::SwitchLayout {
+            layout: LayoutSwitchTarget::Index(index),
+        })) => {
+            switched(&switch, u32::from(index)).await;
+            Ok(Response::Handled)
+        }
         Ok(Request::Version) => Ok(Response::Version(version.to_owned())),
         _ => Err(
-            "the fake answers only KeyboardLayouts, Outputs, FocusedWindow, Version and EventStream"
+            "the fake answers only KeyboardLayouts, Outputs, FocusedWindow, Version, EventStream and a SwitchLayout to an index"
                 .into(),
         ),
     };
@@ -727,9 +784,16 @@ impl Selection {
 #[derive(Debug)]
 struct State {
     seen: Arc<Mutex<Seen>>,
+    version: Version,
     keyboards: Vec<WlKeyboard>,
     /// The layout niri has active.
     group: u32,
+    /// The layout niri kept when an echo's map became the seat's.
+    kept: Option<u32>,
+    /// The virtual keyboard that last sent input with that map.
+    owner: Option<ZwpVirtualKeyboardV1>,
+    /// What the event stream sends.
+    events: broadcast::Sender<Event>,
     devices: Vec<ZwlrDataControlDeviceV1>,
     selection: Selection,
     copy_on_read: Option<Selection>,
@@ -763,11 +827,20 @@ struct State {
 }
 
 impl State {
-    fn new(seen: Arc<Mutex<Seen>>, outputs: Outputs) -> Self {
+    fn new(
+        seen: Arc<Mutex<Seen>>,
+        outputs: Outputs,
+        version: Version,
+        events: broadcast::Sender<Event>,
+    ) -> Self {
         Self {
             seen,
+            version,
             keyboards: Vec::new(),
             group: 0,
+            kept: None,
+            owner: None,
+            events,
             devices: Vec::new(),
             selection: Selection::Empty,
             copy_on_read: None,
@@ -820,6 +893,11 @@ impl State {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether a virtual keyboard's layout becomes niri's own, as on 26.12.
+    fn modifiers_switch(&self) -> bool {
+        *self.version.lock().unwrap_or_else(PoisonError::into_inner) == UPGRADED
+    }
+
     fn apply(&mut self, handle: &DisplayHandle, command: Command) {
         match command {
             Command::Configure(keymap) => {
@@ -832,11 +910,22 @@ impl State {
                 self.seen().modifiers.push((0, group));
             }
             Command::Physical(code) => {
+                self.hand_back();
                 let compositor = self.seen().compositor.clone();
                 self.send_keymap(&compositor, (0, self.group));
                 let mut seen = self.seen();
                 seen.keys.push((code, true));
                 seen.keys.push((code, false));
+            }
+            Command::Echo(keymap, group) => {
+                self.kept.get_or_insert(self.group);
+                self.group = 0;
+                self.send_keymap(&keymap, (0, 0));
+                self.report_layouts();
+                if let (1.., Ok(idx)) = (group, u8::try_from(group)) {
+                    self.group = group;
+                    self.events.send(Event::KeyboardLayoutSwitched { idx }).ok();
+                }
             }
             Command::Copy(selection) => self.select(handle, selection),
             Command::CopyOnRead(selection) => self.copy_on_read = Some(selection),
@@ -856,6 +945,34 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Puts niri's own map back in the layout it kept, if an echo's is the seat's.
+    fn hand_back(&mut self) {
+        let Some(kept) = self.kept.take() else {
+            return;
+        };
+        self.owner = None;
+        self.group = kept;
+        let compositor = self.seen().compositor.clone();
+        self.send_keymap(&compositor, (0, kept));
+        self.report_layouts();
+    }
+
+    /// `device` sent input with `keymap` while an echo's map may be the seat's.
+    fn owned(&mut self, device: &ZwpVirtualKeyboardV1, keymap: &str) {
+        if self.seen().compositor == keymap {
+            self.hand_back();
+        } else if self.kept.is_some() {
+            self.owner = Some(device.clone());
+        }
+    }
+
+    fn report_layouts(&self) {
+        let keyboard_layouts = layouts(self.group);
+        self.events
+            .send(Event::KeyboardLayoutsChanged { keyboard_layouts })
+            .ok();
     }
 
     /// Creates a global for output `name`.
@@ -1093,7 +1210,13 @@ impl Dispatch<WlSeat, ()> for State {
     ) {
         if let wl_seat::Request::GetKeyboard { id } = request {
             let keyboard = init.init(id, ());
-            send_map(&keyboard, &state.seen().compositor);
+            let seen = state.seen();
+            let map = match state.kept {
+                Some(_) => seen.active.clone(),
+                None => seen.compositor.clone(),
+            };
+            drop(seen);
+            send_map(&keyboard, &map);
             state.keyboards.push(keyboard);
         } else if let wl_seat::Request::GetPointer { id } = request {
             init.init(id, ());
@@ -1209,6 +1332,9 @@ impl Dispatch<ZwpVirtualKeyboardV1, Mutex<Virtual>> for State {
             return;
         }
         if matches!(request, zwp_virtual_keyboard_v1::Request::Destroy) {
+            if state.owner.as_ref() == Some(device) {
+                state.hand_back();
+            }
             return;
         }
         let Some(keymap) = data.keymap.clone() else {
@@ -1240,6 +1366,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, Mutex<Virtual>> for State {
         {
             stall(state.modifier_delay);
             data.modifiers = (mods_depressed, group);
+            state.owned(device, &keymap);
+            if state.modifiers_switch() {
+                state.group = group;
+            }
             if !state.send_keymap(&keymap, data.modifiers) {
                 state.seen().modifiers.push(data.modifiers);
             }

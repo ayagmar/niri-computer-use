@@ -343,6 +343,7 @@ pub(crate) async fn point(
     if let Some(refused) = policy::refuse_input(input.policy, focused_app_id(waiter.view())) {
         return Err(refused.into());
     }
+    let bound = held::bind(input, keys, &mut waiter).await?;
     let socket = input.niri.socket;
     let outputs = niri::outputs(socket).await?;
     let connection = input
@@ -394,7 +395,7 @@ pub(crate) async fn point(
         input.niri.live.aim(Some(aim), None);
     }
     let display = input.display.path().map_err(Clone::clone)?;
-    let held = Held::prepare(input, waiter.view(), keys, pressed).await?;
+    let held = Held::prepare(input, waiter.view(), bound, keys, pressed).await?;
     act::fresh_lock(input.niri).await?;
     let pointer = Pointer::bind(display, niri::pid(socket).await?, Some(&shot.output)).await?;
     let pressing = Pressing { tool, button };
@@ -988,13 +989,12 @@ impl Drop for Device {
         let (Some(marker), Some(mut pointer)) = (self.marker.take(), self.pointer.take()) else {
             return;
         };
-        // The release is sent now; waiting for niri to handle it needs the runtime, so a
-        // task of its own does that and then removes the marker. Without a runtime, the
-        // pointer's own drop still sends the release, and the marker stays.
-        let mut held = self.held.take();
-        let keyboard_released = held.as_mut().is_none_or(Held::release_now);
-        let pointer_released = pointer.release_all();
-        if keyboard_released && pointer_released && tokio::runtime::Handle::try_current().is_ok() {
+        // The buttons' release is sent now; waiting for niri to handle it needs the runtime,
+        // so a task of its own does that, releases the held modifiers in the layout niri has
+        // active, and then removes the marker. Without a runtime, the pointer's and the
+        // modifiers' own drops still send their releases, and the marker stays.
+        let held = self.held.take();
+        if pointer.release_all() && tokio::runtime::Handle::try_current().is_ok() {
             cleanup::spawn(cleanup::deadline(), release(pointer, held, marker));
         }
     }

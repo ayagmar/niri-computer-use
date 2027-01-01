@@ -3,6 +3,7 @@
 //! clipboard keeper in `keeper`, which presses its key through `keyboard`. All refuse input to an app on the policy's deny list, and all write
 //! the input-dirty marker before anything that could leave input held.
 
+pub(crate) mod echoes;
 mod held;
 pub(crate) mod keeper;
 pub(crate) mod keyboard;
@@ -12,6 +13,7 @@ mod native;
 pub(crate) mod paste;
 pub(crate) mod pointer;
 mod shortcuts;
+mod switches;
 
 use crate::act::Niri;
 use crate::control::runtime::RuntimeDir;

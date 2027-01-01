@@ -2501,3 +2501,9 @@ Clippy's `significant_drop_tightening` failed on #123 in `bridge/unavailable.rs`
 - A desk's niri turns the window switcher off, so `alt+Tab` reaches the desk's apps.
 - niri 26.12 gives `tile_pos_in_workspace_view` for tiled windows in view. Placing elements of tiled windows from it is left for a change of its own.
 - No other dependency was changed.
+
+## 2027-01-01: the user's layout switches on niri 26.12
+
+- niri 26.12 makes the layout a virtual keyboard sends the seat's own, so "niri's active layout follows the user's physical keys and `SwitchLayout`" (2026-10-10) holds only on 26.04. A cancelled `type_text` undid a switch: a key already on its way put the old layout back, and niri then answered with that one. The event stream still reports the switch, so calls follow it.
+- A late echo of an extended map from an input method is repaired after the call, by a watch of 10 s. Making each call wait for the echo was rejected, since it would slow every such call down, and a late echo has no bound.
+- Tried with fcitx5 paused while the server typed: the layout stayed in 480 of 480 switches, 0 to 100 ms after it resumed, in a nested niri 26.12, and in 50 of 50 tries in a real session with one output. Switching away and back within tens of milliseconds isn't always told apart.
