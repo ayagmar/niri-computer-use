@@ -486,6 +486,7 @@ mod tests {
             is_custom_mode: false,
             vrr_supported: false,
             vrr_enabled: false,
+            max_bpc: None,
             logical: geometry,
         }
     }

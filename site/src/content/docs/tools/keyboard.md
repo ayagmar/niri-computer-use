@@ -9,7 +9,7 @@ The keyboard tools type into the focused app. They need the lease, and each take
 
 ## How typing works
 
-The server types through a virtual keyboard of its own, with the compositor's keymap. The keys go to the app, not to niri: niri's own keybinds don't fire from them. They run through the same gate as the other action tools, then check, before anything is typed:
+The server types through a virtual keyboard of its own, with the compositor's keymap. The keys go to the app, not to niri: niri 26.04 passes them on, and niri 26.12, which checks its own keybinds first, would run a key your niri config binds, so there such a key is [`refused`](../../reference/errors/#refused). They run through the same gate as the other action tools, then check, before anything is typed:
 
 1. the arguments: `type_text` refuses over 1000 characters, counted as Unicode scalar values, with `text_too_long`, text ending with tool-call closing tags that no opening tag earlier in it balances, such as `</invoke>`, with `leaked_tag`, and an empty text, an empty list of keys, more than 16 keys, or any combination it can't read is an argument mistake
 2. `expect` against the window with keyboard focus: `focus_mismatch` when it doesn't match. A lock screen, the overview or a shell panel leaves no window focused, so only `"none"` types there

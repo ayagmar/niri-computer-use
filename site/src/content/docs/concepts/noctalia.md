@@ -67,7 +67,7 @@ It reaches every command `noctalia msg` does, not only panels and plugins. Nocta
 
 A reply starting `error:`, which makes `noctalia msg` exit 1, comes back as `upstream_error` with Noctalia's text, such as `Noctalia replied: error: unknown command (try: noctalia msg --help)`. A lost reply is `uncertain`: Noctalia acts before it answers. The tool needs the lease for every call, even `["--help"]` and `["plugins", "list"]`, stops at the stop key and is written to the audit log as the number of arguments and their lengths in bytes. The log adds the command's name and description only when the first argument is exactly a command in Noctalia's own list (`noctalia msg --help`), and for `plugin` the plugin's id, such as `ayagmar/obs-control`, only when `noctalia msg plugins list` lists it; never the event, the payload or any other text. The server reads both lists from Noctalia right before it sends a call that holds the lease and has valid arguments, waiting at most 300 ms; without them, and for a call refused before then, the log keeps only the counts.
 
-This is how an agent can start a screen recording with Noctalia's OBS plugin, as a niri keybind would, since keybinds don't fire from the keyboard tools:
+This is how an agent can start a screen recording with Noctalia's OBS plugin, as a niri keybind would, since the keyboard tools don't run keybinds:
 
 ```json
 {"args": ["plugin", "ayagmar/obs-control:controller", "all", "toggle-record"]}

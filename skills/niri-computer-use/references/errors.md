@@ -24,7 +24,7 @@ These are the user's decisions. Don't call the refused action again and don't tr
 | `secret_field` | `activate_element` or `set_element_text` was aimed at a field the toolkit marks as a password field (role `password_text`), including Qt's fields that hide their text. Nothing was sent; ask the user to type it themselves. |
 | `untested_output_config` | The screenshot's monitor is rotated; the pointer runs only on monitors at transform `Normal` (or in a nested niri). |
 | `unrestricted_required` | `niri_action` was given a gated action (`Spawn`, `SpawnSh`, `Quit`, `LoadConfigFile`, niri's screenshot actions, monitor power, casts and a few more). It needs `unrestricted = true` in the user's policy file; tell the user. |
-| `refused` | The keyboard cannot safely send the requested input: for example a control character or a key the layout lacks. Tell the user; do not bypass the tools. |
+| `refused` | The keyboard cannot safely send the requested input: for example a control character, a key the layout lacks, or on niri 26.12 a key or gesture niri would run as its own shortcut. For a shortcut, do what it does with `niri_action` if the user asked for that. Tell the user; do not bypass the tools. |
 
 ## Fix and continue
 

@@ -23,6 +23,7 @@ use crate::Env;
 use crate::a11y::ElementRef;
 use crate::act::Outcome;
 use crate::error::{CallError, ErrorName, ToolError};
+use crate::input::echoes::Echoes;
 use crate::refs::{Refs, Shot};
 use crate::session::{Session, SessionId};
 
@@ -63,6 +64,8 @@ pub(crate) struct Desk {
     seat: Arc<Seat>,
     /// The stop watcher's view of the flag, or why the flag can't be watched.
     stopped: Result<watch::Receiver<bool>, String>,
+    /// The extended keymaps of its calls that may still echo.
+    echoes: Arc<Echoes>,
 }
 
 /// The lease a session holds, if any.
@@ -274,7 +277,13 @@ impl Desk {
             runtime,
             seat,
             stopped,
+            echoes: Arc::default(),
         }
+    }
+
+    /// What its keyboard calls take turns on (`input::echoes`).
+    pub(crate) const fn echoes(&self) -> &Arc<Echoes> {
+        &self.echoes
     }
 
     /// `acquire_with`, for a lease that needs nothing prepared but `users_window`.

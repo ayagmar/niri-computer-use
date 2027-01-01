@@ -11,7 +11,7 @@ use super::native_unicode::{
     TWO_LAYOUTS, clients_hold, left_in, observe, serving_pid, signal, switch_layout,
     two_layout_keymap, write_config,
 };
-use super::{SERVER_DEADLINE, Shot, WAIT, Wev, stop};
+use super::{SERVER_DEADLINE, Shot, WAIT, Wev, keys_skip_the_seat, stop};
 use crate::failure::{Context as _, Failure, Result};
 use crate::keyboard;
 use crate::keymaps;
@@ -331,7 +331,8 @@ pub(super) struct Crash<'a> {
 
 /// Kills a server typing `crash.text` repeated, after its first key, and requires its
 /// guardian, before `recover`, to release that key's original code with zero modifiers in
-/// layout 0, then runs `before_recover` and `recover`, which must do the same.
+/// layout 0, then runs `before_recover` and `recover`, which must do the same as far as niri
+/// passes it on (`keys_skip_the_seat`).
 pub(super) fn typing_crash(
     session: &mut Session<'_>,
     wev: &Wev<'_>,
@@ -392,15 +393,15 @@ pub(super) fn typing_crash(
         &format!("harness-m7-recover-{name}"),
     )?;
     let after = keyboard::since(wev.log, recovery_offset)?;
-    let observed = trace(&after)?;
-    if !observed
+    let again = trace(&after)?
         .keys
         .iter()
-        .any(|key| key.code == first.code && !key.pressed)
-    {
-        return Err(Failure::new(
-            "M7 recover didn't release the original native code",
-        ));
+        .any(|key| key.code == first.code && !key.pressed);
+    let forwarded = keys_skip_the_seat(session)?;
+    if again != forwarded {
+        return Err(Failure::new(format!(
+            "M7 recover: the original native code's second release reached wev: {again}, not {forwarded}"
+        )));
     }
-    session.log(&format!("M7 SIGKILL during native typing of {text:?}: the guardian released original wev code {}, zero modifiers, recovery gate retained until recover, which released it again", first.code))
+    session.log(&format!("M7 SIGKILL during native typing of {text:?}: the guardian released original wev code {}, zero modifiers, recovery gate retained until recover, which sent the release again (reached wev: {again})", first.code))
 }

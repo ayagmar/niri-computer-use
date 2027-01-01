@@ -1,10 +1,9 @@
 //! `harness matrix BUILDS OUTPUT`: this checkout's server on each niri in BUILDS, the
-//! lines `scripts/niri-build.sh` prints. Each niri gets the `--compat` probe; a release
-//! with the pinned `niri-ipc`'s major and minor, and any niri that isn't a release tag,
-//! such as `main`, also get the suites that act. OUTPUT gets a Markdown table of what each
-//! niri did. The matrix fails when a release does other than its expectation: the pinned
-//! release must pass everything, and any other release must be read-only with the
-//! observation tools working. A niri that isn't a release is only recorded.
+//! lines `scripts/niri-build.sh` prints. Each niri gets the `--compat` probe; a release in
+//! `SUPPORTED`, and any niri that isn't a release tag, such as `main`, also get the suites
+//! that act. OUTPUT gets a Markdown table of what each niri did. The matrix fails when a
+//! release does other than its expectation: a supported release must pass everything, and
+//! any other release must be read-only with the observation tools working. A niri that isn't a release is only recorded.
 
 use std::fs;
 use std::path::PathBuf;
@@ -21,7 +20,7 @@ use crate::run::{self, Options, ServerChecks, ServerMode};
 use crate::scale::Scale;
 
 /// The `niri-ipc` pin of the server and the harness. A test keeps it equal to the pins.
-const IPC_CRATE: &str = "26.4.0";
+const IPC_CRATE: &str = "26.12.0";
 /// The suites that act, run on the niri versions the server supports.
 const SUITES: [ServerChecks; 5] = [
     ServerChecks::Control,
@@ -179,7 +178,10 @@ fn builds(text: &str) -> Result<Vec<Build>> {
         .collect()
 }
 
-/// A release tag such as `v26.04` or `v26.04.1` with the pin's major and minor is `Full`,
+/// The releases the server acts on, `RELEASES` in `src/niri/version.rs`.
+const SUPPORTED: [[u32; 2]; 2] = [[26, 4], [26, 12]];
+
+/// A release tag such as `v26.04` or `v26.04.1` of one of `SUPPORTED` is `Full`,
 /// any other release tag `Observe`, and anything else, such as `main`, `Record`.
 fn expectation(reference: &str) -> Expectation {
     let release = |version: &str| -> Option<Vec<u32>> {
@@ -189,13 +191,10 @@ fn expectation(reference: &str) -> Expectation {
             .collect::<Option<Vec<u32>>>()?;
         (2..=3).contains(&numbers.len()).then_some(numbers)
     };
-    let (Some(tag), Some(pin)) = (
-        reference.strip_prefix('v').and_then(release),
-        release(IPC_CRATE),
-    ) else {
+    let Some(tag) = reference.strip_prefix('v').and_then(release) else {
         return Expectation::Record;
     };
-    if tag.get(..2) == pin.get(..2) {
+    if SUPPORTED.iter().any(|supported| tag.starts_with(supported)) {
         Expectation::Full
     } else {
         Expectation::Observe
@@ -400,9 +399,10 @@ mod tests {
     }
 
     #[test]
-    fn releases_with_the_pins_major_and_minor_are_supported() {
+    fn the_servers_releases_are_supported() {
         assert_eq!(expectation("v26.04"), Expectation::Full);
         assert_eq!(expectation("v26.04.1"), Expectation::Full);
+        assert_eq!(expectation("v26.12"), Expectation::Full);
         assert_eq!(expectation("v25.11"), Expectation::Observe);
         assert_eq!(expectation("v26.10"), Expectation::Observe);
         assert_eq!(expectation("v25.05.1"), Expectation::Observe);

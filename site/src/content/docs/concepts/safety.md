@@ -25,7 +25,7 @@ Bind `niri-computer-use stop` to a key in your niri config (see [First session](
 - takes the lease back from the agent, once a screenshot or readiness check under way has finished
 - refuses every later `acquire_desktop` and action with `stopped`
 
-The flag stays until you run `niri-computer-use resume`. An agent can't press the stop key: niri's keybinds don't fire from the virtual keyboard and pointer the server uses.
+The flag stays until you run `niri-computer-use resume`. An agent can't press the stop key: niri 26.04 runs no keybind for the virtual keyboard the server uses, and on niri 26.12, which does, the server refuses every key your niri config binds.
 
 ## Input that may be stuck, and `recover`
 

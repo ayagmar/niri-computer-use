@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Added
+
+- niri 26.12 support, beside 26.04. `niri_action` takes 26.12's new actions and fields; on 26.04 they are refused as an argument mistake. `ChangeVt`, `ToggleTouchpad` and `ForceSendFrameCallbacks` need `unrestricted = true`.
+- On niri 26.12, `key`, `type_text` and pointer gestures with `keys` held are `refused` when niri would act on them itself. niri 26.12 checks its own keybinds before it passes a virtual key on, where 26.04 passed every key on, so a bound key would have run its shortcut instead of reaching the app.
+- The stop key is found in a bind with niri 26.12's `press` and `release` blocks.
+
 ### Fixed
 
 - zbus 6.9.0, which fixes RUSTSEC-2026-0724: on a bus run by dbus-broker, or by dbus-daemon before 1.13, any program could cut the server's D-Bus connection with one message whose header has an unknown field.

@@ -103,7 +103,7 @@ pub(crate) struct Sources<'a> {
     /// What reads niri's config for `stop_key`; none to leave it unread. An action's
     /// checks don't need it, and a config file on a stuck filesystem would hold each of
     /// them up.
-    pub(crate) stop_key: Option<&'a stop_key::Reader>,
+    pub(crate) stop_key: Option<&'a stop_key::Reader<stop_key::Checked>>,
     /// Why the last `notify_on_lease` notification couldn't be sent; none for the
     /// `status` subcommand.
     pub(crate) lease_notice_error: Option<String>,
@@ -318,7 +318,7 @@ impl Niri {
 
 /// What `stop_key` says, niri's config read only with a `reader`.
 async fn stop_key_of(
-    reader: Option<&stop_key::Reader>,
+    reader: Option<&stop_key::Reader<stop_key::Checked>>,
     socket: &niri::Socket,
     config_failed: Option<bool>,
 ) -> stop_key::Checked {
@@ -438,7 +438,7 @@ mod tests {
                 "display_error": {"error": "upstream_error", "detail": "WAYLAND_DISPLAY is not set"},
                 "niri": {
                     "version": null,
-                    "ipc_crate": "26.4.0",
+                    "ipc_crate": "26.12.0",
                     "compat": null,
                     "event_stream": null,
                     "error": {"error": "niri_unavailable", "detail": "NIRI_SOCKET is not set"}

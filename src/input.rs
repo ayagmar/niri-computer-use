@@ -3,6 +3,7 @@
 //! clipboard keeper in `keeper`, which presses its key through `keyboard`. All refuse input to an app on the policy's deny list, and all write
 //! the input-dirty marker before anything that could leave input held.
 
+pub(crate) mod echoes;
 mod held;
 pub(crate) mod keeper;
 pub(crate) mod keyboard;
@@ -11,6 +12,8 @@ pub(crate) mod leaked_tags;
 mod native;
 pub(crate) mod paste;
 pub(crate) mod pointer;
+mod shortcuts;
+mod switches;
 
 use crate::act::Niri;
 use crate::control::runtime::RuntimeDir;
@@ -28,6 +31,8 @@ pub(crate) struct Input<'a> {
     pub(crate) policy: &'a Loaded,
     /// The accessibility bus, when this session has one.
     pub(crate) a11y: Option<&'a crate::a11y::A11y>,
+    /// Reads the keys niri keeps for itself.
+    pub(crate) shortcuts: &'a crate::stop_key::KeysReader,
 }
 
 /// The `app_id` of the window with keyboard focus, if it has one.

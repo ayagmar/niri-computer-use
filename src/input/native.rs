@@ -7,12 +7,15 @@
 
 use std::time::Duration;
 
+use tokio::sync::broadcast;
 use tokio::time::Instant;
 
+use super::echoes::{self, Turn};
 use super::keyboard::{Expect, Focus, Sent, Typing, check_expect, ended, partly, typed_so_far};
 use super::keymap::{Key, Plan, plan};
 use super::paste::Aftercare;
-use super::{Input, focused_app_id};
+use super::switches::Switches;
+use super::{Input, focused_app_id, shortcuts};
 use crate::act::{self, Observed, Outcome};
 use crate::control::cleanup;
 use crate::control::desk::{Desk, LAST_GATE};
@@ -21,7 +24,7 @@ use crate::error::{CallError, ErrorName, ToolError};
 use crate::niri::{
     self, Socket,
     keyboard::Keyboard,
-    waiter::{View, Waited, Waiter},
+    waiter::{Update, View, Waited, Waiter},
 };
 use crate::policy;
 
@@ -36,27 +39,35 @@ pub(super) async fn type_input(
     expect: Expect,
     aftercare: &mut Option<Aftercare>,
 ) -> Result<Outcome, CallError> {
-    let waiter = niri::waiter(input.niri.events).await?;
-    type_seen(input, waiter, typing, expect, aftercare).await
+    let mut waiter = niri::waiter(input.niri.events).await?;
+    permitted(input, waiter.view(), &expect)?;
+    let bound = echoes::bind(input).await?;
+    waiter = niri::waiter(input.niri.events).await?;
+    type_seen(input, (waiter, bound), typing, expect, aftercare).await
 }
 
-/// `type_input` with niri's events from `waiter`. Each part of the plan's text goes out
+/// What the `expect` check found, if the call may type into the window with focus.
+fn permitted(input: Input<'_>, view: &View, expect: &Expect) -> Result<Focus, CallError> {
+    let focus = check_expect(expect, view)?;
+    if let Some(refused) = policy::refuse_input(input.policy, focused_app_id(view)) {
+        return Err(refused.into());
+    }
+    Ok(focus)
+}
+
+/// `type_input` with niri's events from `waiter` and the keyboard from `echoes::bind`. Each part of the plan's text goes out
 /// with its own map, uploaded right before its first key, once that key may go out.
 async fn type_seen(
     input: Input<'_>,
-    mut waiter: Waiter,
+    (mut waiter, bound): (Waiter, echoes::Bound),
     typing: Typing,
     expect: Expect,
     aftercare: &mut Option<Aftercare>,
 ) -> Result<Outcome, CallError> {
-    let focus = check_expect(&expect, waiter.view())?;
-    if let Some(refused) = policy::refuse_input(input.policy, focused_app_id(waiter.view())) {
-        return Err(refused.into());
-    }
-    let (keyboard, group, plan) = bind(input, waiter.view(), &typing).await?;
-    let revision = keyboard.revision();
+    let focus = permitted(input, waiter.view(), &expect)?;
+    let (mut device, plan) = opened(input, &waiter, bound, &typing).await?;
+    let (group, revision) = (device.group, device.revision()?);
     let before = waiter.view().focused_window();
-    let mut device = Device::new(keyboard, input, &typing, plan.keys(), group).await?;
     let call = Call {
         typing: &typing,
         budget: Budget::start(plan.keys().count(), typing.hold()),
@@ -70,7 +81,8 @@ async fn type_seen(
     for (index, (extended, key)) in plan.strokes().enumerate() {
         let left = checked_before(input, &mut waiter, before, group, Some(index) == decisive)
             .await
-            .map_err(|error| partly(error, &typing, sent))?;
+            .map_err(|error| partly(error, &typing, sent))?
+            .or_else(|| device.switched(waiter.view()));
         if let Some(outcome) = left {
             device
                 .finish(waiter.view().keyboard_group())
@@ -117,12 +129,38 @@ async fn type_seen(
             return Ok(ended(outcome, focus, &typing, sent));
         }
     }
+    let switched = device.switched(waiter.view());
     device
         .finish(waiter.view().keyboard_group())
         .await
         .map_err(|error| partly(error, &typing, sent))?;
+    if let Some(outcome) = switched {
+        return Ok(ended(outcome, focus, &typing, sent));
+    }
     let outcome = settled(input.niri.socket, &mut waiter, before, group).await;
     Ok(ended(outcome, focus, &typing, sent))
+}
+
+/// The device for `typing`, marked as about to send, and the keys planned for it. Where niri
+/// makes the device's layout its own, the device follows the user's layout switches.
+async fn opened(
+    input: Input<'_>,
+    waiter: &Waiter,
+    (keyboard, turn): echoes::Bound,
+    typing: &Typing,
+) -> Result<(Device, Plan), CallError> {
+    let Bound {
+        keyboard,
+        group,
+        plan,
+        shared,
+    } = bind(input, waiter.view(), keyboard, typing).await?;
+    let mut device = Device::new(keyboard, input, typing, plan.keys(), group).await?;
+    device.turn = turn;
+    if shared {
+        device.switches = Some(Switches::during(waiter, group));
+    }
+    Ok((device, plan))
 }
 
 /// The outcome once every key went out and niri acknowledged the last. niri sends keys to a
@@ -240,23 +278,47 @@ fn moved(focused: Option<u64>, view: &View) -> Outcome {
     }
 }
 
+/// A virtual keyboard and the keys planned for it.
+struct Bound {
+    keyboard: Keyboard,
+    /// The layout niri has active.
+    group: u32,
+    plan: Plan,
+    /// Whether niri makes the keyboard's layout its own, as 26.12 does.
+    shared: bool,
+}
+
 /// Binds a virtual keyboard on niri's display and plans `typing`'s keys in the layout
-/// niri has active, which it returns too.
+/// niri has active.
 async fn bind(
     input: Input<'_>,
     view: &View,
+    keyboard: Keyboard,
     typing: &Typing,
-) -> Result<(Keyboard, u32, Plan), CallError> {
-    let display = input.display.path().map_err(Clone::clone)?;
-    let keyboard = Keyboard::bind(display, niri::pid(input.niri.socket).await?).await?;
+) -> Result<Bound, CallError> {
     let group = view.keyboard_group().ok_or_else(|| {
         ToolError::new(
             ErrorName::NiriUnavailable,
             "the active keyboard layout is unknown",
         )
     })?;
-    let plan = plan(keyboard.map()?, group, typing)?;
-    Ok((keyboard, group, plan))
+    let map = keyboard.map()?;
+    let plan = plan(map, group, typing)?;
+    let shared = shortcuts::check_keys(input, map, &plan).await?;
+    Ok(Bound {
+        keyboard,
+        group,
+        plan,
+        shared,
+    })
+}
+
+/// The outcome once the user switched layouts while keys went out.
+fn layout_changed(view: &View) -> Outcome {
+    Outcome {
+        detail: Some("the active keyboard layout changed while they went out, so some of them may have typed other characters".to_owned()),
+        ..Outcome::seen(Observed::Interrupted, view, Vec::new())
+    }
 }
 
 /// The outcome once the compositor's keymap changed while keys went out.
@@ -363,23 +425,24 @@ async fn strike(
     device.sync().await?;
     let pressed = typed_so_far(waiter.view(), call.focus, call.typing, stroke.after);
     input.niri.desk.answered(pressed);
-    let ended = hold_down(input, waiter, call, hold).await;
+    let group = device.held_in(stroke.key);
+    let ended = hold_down(input, waiter, call, (hold, group)).await;
     device.lift(stroke.key)?;
     device.sync().await?;
     Ok(ended)
 }
 
-/// Waits out `hold` with a key down, applying niri's events as they come: focus or the
-/// layout moving (`interrupted`) ends it early with that outcome. At least every
-/// `LAST_GATE`, the focused app is checked against the deny list and the lock state read
-/// again when its last read has aged, and a denied app or a locked screen ends it with
-/// that error. A stop or a lost lease cancels the call, whose device lets the key go as it
-/// drops.
+/// Waits out `hold` with a key down, which has niri in layout `group`, applying niri's events
+/// as they come: focus or the layout moving (`interrupted`) ends it early with that outcome.
+/// At least every `LAST_GATE`, the focused app is checked against the deny list and the lock
+/// state read again when its last read has aged, and a denied app or a locked screen ends it
+/// with that error. A stop or a lost lease cancels the call, whose device lets the key go as
+/// it drops.
 async fn hold_down(
     input: Input<'_>,
     waiter: &mut Waiter,
     call: &Call<'_>,
-    hold: Duration,
+    (hold, group): (Duration, u32),
 ) -> Result<Option<Outcome>, ToolError> {
     let began = Instant::now();
     loop {
@@ -388,7 +451,7 @@ async fn hold_down(
             return Ok(None);
         }
         let slice = left.min(LAST_GATE);
-        if let Some(outcome) = interrupted(waiter, call.before, call.group, slice).await {
+        if let Some(outcome) = interrupted(waiter, call.before, group, slice).await {
             return Ok(Some(let_go_early(outcome, began.elapsed(), hold)));
         }
         if let Some(refused) = policy::refuse_input(input.policy, focused_app_id(waiter.view())) {
@@ -415,31 +478,58 @@ fn let_go_early(outcome: Outcome, after: Duration, hold: Duration) -> Outcome {
     }
 }
 
-/// `interrupted` once focus left `before` or the layout left `group`, waiting up to `limit`
-/// for niri's events to say so.
+/// How long niri may report another layout before it counts as switched. niri 26.12 makes a
+/// virtual keyboard's map the seat's own: it reports that map in its first layout, and the
+/// layout sent along with it right after.
+const LAYOUT_SETTLES: Duration = Duration::from_millis(50);
+
+/// Waits up to `LAYOUT_SETTLES` for the layout, just seen leaving `group`, to come back to
+/// it, or for focus to leave `before`. No key goes out meanwhile.
+async fn settles_back(waiter: &mut Waiter, before: Option<u64>, group: u32) -> Waited<()> {
+    waiter
+        .until(LAYOUT_SETTLES, |view| {
+            (view.focused_window() != before || view.keyboard_group() == Some(group)).then_some(())
+        })
+        .await
+}
+
+/// `interrupted` once focus left `before` or the layout left `group` for good, waiting up
+/// to `limit` for niri's events to say so.
 async fn interrupted(
     waiter: &mut Waiter,
     before: Option<u64>,
     group: u32,
     limit: Duration,
 ) -> Option<Outcome> {
-    match waiter
-        .until(limit, |view| {
-            (view.focused_window() != before || view.keyboard_group() != Some(group)).then_some(())
-        })
-        .await
-    {
+    let ends = Instant::now() + limit;
+    let end = loop {
+        let left = ends.saturating_duration_since(Instant::now());
+        let end = waiter
+            .until(left, |view| {
+                (view.focused_window() != before || view.keyboard_group() != Some(group))
+                    .then_some(())
+            })
+            .await;
+        let layout_only =
+            matches!(end, Waited::Done(())) && waiter.view().focused_window() == before;
+        if !layout_only {
+            break end;
+        }
+        match settles_back(waiter, before, group).await {
+            Waited::Done(()) if waiter.view().focused_window() == before => {}
+            Waited::Lost(reason) => break Waited::Lost(reason),
+            Waited::Done(()) | Waited::Timeout => break end,
+        }
+    };
+    match end {
         Waited::Timeout => None,
         Waited::Done(()) => {
             let view = waiter.view();
-            let detail = if view.focused_window() == before {
-                "the active keyboard layout changed while they went out, so some of them may have typed other characters".to_owned()
+            let focused = view.focused_window();
+            Some(if focused == before {
+                layout_changed(view)
             } else {
-                moved_to(view.focused_window())
-            };
-            Some(Outcome {
-                detail: Some(detail),
-                ..Outcome::seen(Observed::Interrupted, view, Vec::new())
+                moved(focused, view)
             })
         }
         Waited::Lost(reason) => Some(Outcome::uncertain(Some(true), Some(waiter.view()), reason)),
@@ -523,10 +613,18 @@ struct Device {
     socket: Socket,
     /// The layout niri last reported to this call.
     group: u32,
+    /// Whether a key is down in another layout than `group`.
+    away: bool,
+    /// The user's layout switches, where niri makes the layout of the call's keys its own.
+    switches: Option<Switches>,
     aftercare: Option<Aftercare>,
     /// The deadline of the cleanup task the release runs in, which a cleanup started when
     /// the device drops takes over.
     ends: Option<Instant>,
+    /// Keeps echoes of earlier calls from being repaired during this one.
+    turn: Option<Turn>,
+    /// niri's event stream since the release began, where niri makes the layout its own.
+    updates: Option<broadcast::Receiver<Update>>,
 }
 
 impl Device {
@@ -553,8 +651,12 @@ impl Device {
             marker: Some(marker),
             socket: input.niri.socket.clone(),
             group,
+            away: false,
+            switches: None,
             aftercare: None,
             ends: None,
+            turn: None,
+            updates: None,
         })
     }
 
@@ -597,16 +699,31 @@ impl Device {
     /// in the active layout, so a key found in another layout leaves the client in the one
     /// niri has active.
     async fn stroke(&mut self, key: Key) -> Result<(), ToolError> {
-        self.press(key)?;
-        self.lift(key)?;
+        let active = self.group;
+        self.keyboard()?
+            .tap(key.code.0, (key.modifiers, key.group), active)?;
         self.sync().await
     }
 
-    /// Presses `key` with its modifiers in its layout.
+    /// Presses `key` with its modifiers in its layout, to be held until `lift`.
     fn press(&mut self, key: Key) -> Result<(), ToolError> {
+        self.away = key.group != self.group;
+        if let Some(switches) = &mut self.switches {
+            switches.holding(key.group);
+        }
         let keyboard = self.keyboard()?;
         keyboard.modifiers(key.modifiers, key.group)?;
         keyboard.key(key.code.0, true)
+    }
+
+    /// The layout niri has active while `key` is down: the key's own, where niri makes that
+    /// the seat's, otherwise the one the call last knew.
+    const fn held_in(&self, key: Key) -> u32 {
+        if self.switches.is_some() {
+            key.group
+        } else {
+            self.group
+        }
     }
 
     /// Lets `key` go, then sends zero modifiers in the active layout.
@@ -614,7 +731,27 @@ impl Device {
         let active = self.group;
         let keyboard = self.keyboard()?;
         keyboard.key(key.code.0, false)?;
-        keyboard.modifiers(0, active)
+        keyboard.modifiers(0, active)?;
+        self.away = false;
+        Ok(())
+    }
+
+    /// The outcome once the user switched layouts, though a key already on its way may have
+    /// put the layout back since, so that `interrupted` sees none.
+    fn switched(&mut self, view: &View) -> Option<Outcome> {
+        self.switches.as_mut()?.last()?;
+        Some(layout_changed(view))
+    }
+
+    /// Releases what a dropped call left pressed, as far as that can go out before niri says
+    /// which layout is active: the keys, and with one of another layout down also the
+    /// modifiers, in the layout the call last knew, since niri 26.12 would answer with that
+    /// key's. Without a runtime nothing can ask niri, so then too everything goes out now.
+    fn let_go(&self, keyboard: &mut Keyboard) -> Result<(), ToolError> {
+        if self.away || tokio::runtime::Handle::try_current().is_err() {
+            return keyboard.release_now(&[], self.group);
+        }
+        keyboard.lift_now()
     }
 
     /// Waits until niri has handled everything sent so far.
@@ -640,7 +777,16 @@ impl Device {
             if let Some(aftercare) = aftercare {
                 aftercare.sent().await;
             }
-            self.clear().await
+            self.clear().await?;
+            if let Some(keyboard) = self.keyboard.take() {
+                watch(
+                    keyboard,
+                    self.turn.take(),
+                    self.updates.take(),
+                    &self.socket,
+                );
+            }
+            Ok(())
         });
         finished
             .await
@@ -648,13 +794,15 @@ impl Device {
     }
 
     async fn release(&mut self) -> Result<(), ToolError> {
-        if let Ok(group) = niri::keyboard_group(&self.socket).await {
-            self.group = group;
-        }
-        let group = self.group;
+        let mut switches = self.switches.take();
+        self.updates = switches.as_ref().map(Switches::later);
+        let group = active_layout(&self.socket, switches.as_mut(), self.group).await;
+        self.group = group;
+        let socket = self.socket.clone();
         let keyboard = self.keyboard()?;
         keyboard.release(&[], group).await?;
-        keyboard.restore(group).await
+        keyboard.restore(group).await?;
+        left_since(keyboard, &socket, switches, group).await
     }
 
     async fn clear(&mut self) -> Result<(), ToolError> {
@@ -673,7 +821,7 @@ impl Drop for Device {
         let (Some(mut keyboard), Some(marker)) = (self.keyboard.take(), self.marker.take()) else {
             return;
         };
-        if keyboard.release_now(&[], self.group).is_err() {
+        if self.let_go(&mut keyboard).is_err() {
             return;
         }
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -684,47 +832,97 @@ impl Drop for Device {
                     keyboard,
                     marker,
                     aftercare,
-                    (self.socket.clone(), self.group),
+                    (self.socket.clone(), self.switches.take(), self.group),
+                    self.turn.take(),
                 ),
             );
         }
     }
 }
 
-/// Once niri has acknowledged the release, which went out at once in the layout the call
-/// last knew, `layout`'s group, puts the latest compositor keymap back in the layout niri
-/// has active by now, and then, after telling a paste's keeper the key went out, clears
-/// the marker. Unacknowledged or not restored, the marker stays, and the keeper, dropped,
-/// keeps the pasted text.
+/// Once niri has acknowledged the keys' release, which went out at once, releases the
+/// modifiers and puts the latest compositor keymap back in the layout niri has active by
+/// now (`active_layout`, given `layout`). Then, after telling a paste's keeper the key went
+/// out, clears the marker. Unacknowledged or not restored, the marker stays, and the keeper,
+/// dropped, keeps the pasted text.
 async fn acknowledge_release(
     mut keyboard: Keyboard,
     marker: Written,
     aftercare: Option<Aftercare>,
-    layout: (Socket, u32),
+    layout: (Socket, Option<Switches>, u32),
+    turn: Option<Turn>,
 ) -> Result<(), ToolError> {
     keyboard.sync().await?;
-    restore_active(&mut keyboard, &layout.0, layout.1).await?;
+    let (socket, mut switches, known) = layout;
+    let updates = switches.as_ref().map(Switches::later);
+    let group = active_layout(&socket, switches.as_mut(), known).await;
+    restore_active(&mut keyboard, group).await?;
+    left_since(&mut keyboard, &socket, switches, group).await?;
     if let Some(aftercare) = aftercare {
         aftercare.sent().await;
     }
     marker
         .clear()
         .await
-        .map_err(|error| upstream(&format!("clear native input-dirty marker: {error}")))
+        .map_err(|error| upstream(&format!("clear native input-dirty marker: {error}")))?;
+    watch(keyboard, turn, updates, &socket);
+    Ok(())
 }
 
-/// Puts the latest base map back with zero modifiers in the layout niri has active, or
-/// without niri's answer in `sent`, and sends the modifiers once more after niri has taken
-/// it: in the nested trials, this device saw the map a dropped call restored come back
-/// only after a further input, and the client sometimes got no modifiers event for one of
-/// the two. Then proves clients and the device hold the latest base map; an error leaves
-/// the caller's marker for `recover`. A held pointer modifier's release ends the same way.
-pub(super) async fn restore_active(
+/// Leaves `keyboard` to watch for late echoes of the extended maps it uploaded, if any, where
+/// niri makes them the seat's.
+fn watch(
+    keyboard: Keyboard,
+    turn: Option<Turn>,
+    updates: Option<broadcast::Receiver<Update>>,
+    socket: &Socket,
+) {
+    if let (false, Some(turn), Some(updates)) = (keyboard.uploaded().is_empty(), turn, updates) {
+        turn.watch(keyboard, socket.clone(), updates);
+    }
+}
+
+/// The layout to leave niri in: the one the user last switched to, where a key of the call may
+/// have undone that (`switches`), otherwise the one niri says is active, or without its answer
+/// `known`. The turn given up lets the stream's task pass on what niri sent before that answer;
+/// if it hasn't by then, the answer stands.
+async fn active_layout(socket: &Socket, switches: Option<&mut Switches>, known: u32) -> u32 {
+    let asked = niri::keyboard_group(socket).await.unwrap_or(known);
+    tokio::task::yield_now().await;
+    switches.map_or(asked, |switches| switches.left_in(asked))
+}
+
+/// Puts back a switch the user made after `active_layout` said `group`, which the release sent
+/// in `group` then undid. Only while the user hadn't switched before: a layout they go back to
+/// from another stays.
+async fn left_since(
     keyboard: &mut Keyboard,
     socket: &Socket,
-    sent: u32,
+    switches: Option<Switches>,
+    group: u32,
 ) -> Result<(), ToolError> {
-    let group = niri::keyboard_group(socket).await.unwrap_or(sent);
+    let Some(mut switches) = switches.filter(|switches| switches.began_in(group)) else {
+        return Ok(());
+    };
+    let asked = niri::keyboard_group(socket).await.unwrap_or(group);
+    tokio::task::yield_now().await;
+    let left = switches.left_in(asked);
+    if left == asked {
+        return Ok(());
+    }
+    keyboard.modifiers(0, left)?;
+    keyboard.sync().await
+}
+
+/// Releases everything and puts the latest base map back with zero modifiers in `group`,
+/// the layout niri had active before any of this went out: niri 26.12 makes a layout sent
+/// its own. Sends the modifiers once more after niri has taken the map: in the nested
+/// trials, this device saw the map a dropped call restored come back only after a further
+/// input, and the client sometimes got no modifiers event for one of the two. Then proves
+/// clients and the device hold the latest base map; an error leaves the caller's marker for
+/// `recover`. A held pointer modifier's release ends the same way.
+pub(super) async fn restore_active(keyboard: &mut Keyboard, group: u32) -> Result<(), ToolError> {
+    keyboard.release(&[], group).await?;
     keyboard.put_back(group).await?;
     keyboard.modifiers(0, group)?;
     keyboard.sync().await?;
@@ -811,8 +1009,12 @@ mod tests {
             marker: None,
             socket: niri.niri_socket(),
             group: 0,
+            away: false,
+            switches: None,
             aftercare: None,
             ends: None,
+            turn: None,
+            updates: None,
         };
         if let Some(map) = &part.extended {
             device.extend(map).unwrap();
@@ -853,13 +1055,60 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // niri 26.12 runs a virtual key it has a bind for and passes it to no app, so the call
+    // is refused before its first key; niri 26.04 passes every key on.
+    #[tokio::test]
+    async fn niri_26_12_refuses_a_key_it_would_run_as_a_shortcut() {
+        let dir = fresh_dir("native-shortcut");
+        let niri = Compositor::start(&dir, BASE);
+        let combo = || Typing::Keys {
+            combos: vec!["a".to_owned(), "ctrl+a".to_owned()],
+            hold: None,
+        };
+        let rig = Rig::new(&niri, &dir, Loaded::Missing, None);
+        let type_keys = async |typing| {
+            let expect = Expect::App(APP_ID.to_owned());
+            type_input(rig.input(), typing, expect, &mut None).await
+        };
+        let sent = type_keys(combo()).await;
+        assert!(sent.is_ok(), "{sent:?}");
+        marker_cleared(&niri, &dir).await;
+        niri.upgrade(&dir, "binds { Ctrl+A { close-window; }; }");
+        let before = niri.seen().keys;
+        assert_ne!(before, []);
+        let Err(CallError::Tool(refused)) = type_keys(combo()).await else {
+            panic!("not refused");
+        };
+        assert_eq!(refused.name, ErrorName::Refused);
+        assert!(refused.detail.contains("Ctrl+A"), "{refused:?}");
+        assert_eq!(niri.seen().keys, before, "a key went out");
+        let plain = type_keys(text("aé")).await;
+        assert!(plain.is_ok(), "{plain:?}");
+        // A config niri itself couldn't load says nothing of the keys it keeps.
+        niri.upgrade(&dir, "binds { Ctrl+NotAKey { close-window; }; }");
+        let after_text = niri.seen().keys;
+        assert!(type_keys(text("a")).await.is_err());
+        assert_eq!(niri.seen().keys, after_text, "a key went out");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A call dropped mid-text, as a cancellation drops it, releases at once and, once niri
     /// has acknowledged that, puts the compositor's keymap back in the layout niri has active
-    /// before its marker comes off.
+    /// before its marker comes off. niri 26.12 makes a layout the call sends its own, so the
+    /// release must not send the one the call began in.
     #[tokio::test]
     async fn a_dropped_call_restores_the_compositors_keymap_before_its_marker_goes() {
+        for upgraded in [false, true] {
+            dropped_after_a_switch(upgraded).await;
+        }
+    }
+
+    async fn dropped_after_a_switch(upgraded: bool) {
         let dir = fresh_dir("native-dropped");
         let niri = Compositor::start(&dir, BASE);
+        if upgraded {
+            niri.upgrade(&dir, "");
+        }
         let runtime = RuntimeDir::of(&niri.env(&dir)).unwrap();
         runtime.create().unwrap();
         let (mut device, keys) = typing(&niri, "éa").await;
@@ -876,11 +1125,7 @@ mod tests {
         assert_eq!(niri.seen().held_keys(), [HELD]);
         niri.switch(1).await;
         drop(device);
-        let until = Instant::now() + cleanup::LIMIT;
-        while marker::read(&runtime).is_some() {
-            assert!(Instant::now() < until, "the marker stayed");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        marker_cleared(&niri, &dir).await;
         let seen = niri.seen();
         assert_eq!(seen.active, seen.compositor);
         assert_eq!(seen.keys.last(), Some(&(HELD, false)), "{:?}", seen.keys);
@@ -888,8 +1133,9 @@ mod tests {
         assert_eq!(
             seen.last_modifiers(),
             Some((0, 1)),
-            "not in niri's active layout"
+            "not in the layout switched to, 26.12: {upgraded}"
         );
+        assert_eq!(niri::keyboard_group(&niri.niri_socket()).await.unwrap(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -951,6 +1197,7 @@ mod tests {
         events: niri::events::EventStream,
         desk: Desk,
         policy: Loaded,
+        shortcuts: crate::stop_key::KeysReader,
     }
 
     impl Rig {
@@ -968,6 +1215,7 @@ mod tests {
                 events: niri.events(),
                 desk: Desk::start(&env),
                 policy,
+                shortcuts: crate::stop_key::KeysReader::on(dir.join("proc")),
                 env,
             }
         }
@@ -988,6 +1236,7 @@ mod tests {
                 runtime: &self.runtime,
                 policy: &self.policy,
                 a11y: None,
+                shortcuts: &self.shortcuts,
             }
         }
     }
@@ -1004,7 +1253,11 @@ mod tests {
         let input = rig.input();
         let expect = Expect::App(APP_ID.to_owned());
         match waiter {
-            Some(waiter) => type_seen(input, waiter, typing, expect, &mut setup.aftercare).await,
+            Some(waiter) => {
+                let bound = echoes::bind(input).await.unwrap();
+                let seen = (waiter, bound);
+                type_seen(input, seen, typing, expect, &mut setup.aftercare).await
+            }
             None => type_input(input, typing, expect, &mut setup.aftercare).await,
         }
     }
@@ -1556,6 +1809,7 @@ mod tests {
             runtime: &runtime,
             policy: &Loaded::Missing,
             a11y: None,
+            shortcuts: &crate::stop_key::KeysReader::default(),
         };
         let typing = Typing::Text {
             text: "az".to_owned(),
@@ -1707,6 +1961,212 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The user switching layouts while a key is held ends the hold, and niri stays in the
+    /// layout switched to: on 26.12 the modifiers that go out with the release would
+    /// otherwise switch it back.
+    #[tokio::test]
+    async fn a_switch_while_a_key_is_held_stays() {
+        for upgraded in [false, true] {
+            switched_while_held(upgraded).await;
+        }
+    }
+
+    async fn switched_while_held(upgraded: bool) {
+        let dir = fresh_dir("native-held-switch");
+        let niri = Compositor::start(&dir, BASE);
+        if upgraded {
+            niri.upgrade(&dir, "");
+        }
+        let (waiter, updates) = events::waiter(events::view_of(initial_events(0)), 0);
+        let switch = async {
+            until_held(&niri).await;
+            niri.switch(1).await;
+            report(&updates, &[1]);
+        };
+        let typed = type_through(&niri, &dir, held_z(5000), Some(waiter));
+        let (outcome, ()) = tokio::join!(typed, switch);
+        assert_eq!(outcome.unwrap().observed, Observed::Interrupted);
+        assert_eq!(niri.seen().keys, [(Z, true), (Z, false)]);
+        assert_eq!(niri.seen().last_modifiers(), Some((0, 1)));
+        assert_eq!(niri::keyboard_group(&niri.niri_socket()).await.unwrap(), 1);
+        marker_cleared(&niri, &dir).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Sends the waiter's channel a switch to each of `layouts`, in order.
+    fn report(updates: &broadcast::Sender<Update>, layouts: &[u8]) {
+        for (seq, &idx) in (1..).zip(layouts) {
+            let switched = Event::KeyboardLayoutSwitched { idx };
+            updates
+                .send(Update::Event(seq, Box::new(switched)))
+                .unwrap();
+        }
+    }
+
+    /// On niri 26.12 a key already on its way when the user switches layouts puts the layout
+    /// back at once. The call still ends there, and leaves niri in the layout switched to.
+    #[tokio::test]
+    async fn a_switch_a_key_undoes_ends_the_call_and_comes_back() {
+        let dir = fresh_dir("native-undone-switch");
+        let niri = Compositor::start(&dir, BASE);
+        niri.upgrade(&dir, "");
+        let (waiter, updates) = events::waiter(events::view_of(initial_events(0)), 0);
+        // The stream stays open while the call ends.
+        let stream = updates.clone();
+        niri.on_press(2, move || report(&stream, &[1, 0])).await;
+        let outcome = type_through(&niri, &dir, text("aaaa"), Some(waiter))
+            .await
+            .unwrap();
+        assert_eq!(outcome.observed, Observed::Interrupted);
+        assert!(outcome.detail.unwrap().contains("layout changed"));
+        assert_eq!(niri.seen().keys.len(), 4, "two of the four keys");
+        assert_eq!(niri::keyboard_group(&niri.niri_socket()).await.unwrap(), 1);
+        marker_cleared(&niri, &dir).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// So it is where the call also sends a key in the layout the user switches to: niri never
+    /// reports that key's layout, so the report is the user's.
+    #[tokio::test]
+    async fn a_switch_to_a_layout_the_call_also_types_in_comes_back() {
+        assert_eq!(
+            with_a_shared_layout(Some(&[1, 0])).await,
+            (Observed::Interrupted, vec![1], 1),
+            "only the way back to the user's layout shows"
+        );
+        assert_eq!(
+            with_a_shared_layout(None).await,
+            (Observed::Sent, vec![], 0),
+            "niri was seen in a key's layout"
+        );
+    }
+
+    /// Sends keys of layout 0 around one of layout 1 on niri 26.12, whose event stream says
+    /// `reports` at the second. Returns how the call ended, the layouts niri showed, and
+    /// the one it is left in.
+    async fn with_a_shared_layout(reports: Option<&'static [u8]>) -> (Observed, Vec<u32>, u32) {
+        let dir = fresh_dir("native-shared-layout");
+        let niri = Compositor::start(&dir, BASE);
+        niri.upgrade(&dir, "");
+        let (waiter, updates) = events::waiter(events::view_of(initial_events(0)), 0);
+        if let Some(reports) = reports {
+            niri.on_press(2, move || report(&updates, reports)).await;
+        }
+        let combos = ["a", "ctrl+adiaeresis", "a", "a"].map(str::to_owned);
+        let call = type_through(&niri, &dir, Typing::keys(combos.to_vec()), Some(waiter));
+        let outcome = Box::pin(call).await.unwrap();
+        let left = niri::keyboard_group(&niri.niri_socket()).await.unwrap();
+        marker_cleared(&niri, &dir).await;
+        let switched = niri.seen().switched;
+        std::fs::remove_dir_all(dir).unwrap();
+        (outcome.observed, switched, left)
+    }
+
+    /// On niri 26.12 a held key from another layout has niri in that layout for the hold: no
+    /// switch, so the hold runs out.
+    #[tokio::test]
+    async fn a_held_key_from_another_layout_is_held_to_its_end() {
+        let dir = fresh_dir("native-held-other");
+        let niri = Compositor::start(&dir, BASE);
+        niri.upgrade(&dir, "");
+        let (waiter, updates) = events::waiter(events::view_of(initial_events(0)), 0);
+        let stream = updates.clone();
+        niri.on_press(1, move || report(&stream, &[1])).await;
+        let typing = Typing::Keys {
+            combos: vec!["ctrl+adiaeresis".to_owned()],
+            hold: Some(Duration::from_millis(400)),
+        };
+        let back = async {
+            let held = held_for(&niri).await;
+            let back = Event::KeyboardLayoutSwitched { idx: 0 };
+            updates.send(Update::Event(2, Box::new(back))).unwrap();
+            held
+        };
+        let typed = type_through(&niri, &dir, typing, Some(waiter));
+        let (outcome, held) = tokio::join!(typed, back);
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.observed, Observed::Sent, "{:?}", outcome.detail);
+        assert!(held >= Duration::from_millis(350), "{held:?}");
+        assert_eq!(niri::keyboard_group(&niri.niri_socket()).await.unwrap(), 0);
+        marker_cleared(&niri, &dir).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The user who switches back to the call's layout during such a hold ends it early.
+    #[tokio::test]
+    async fn a_switch_back_during_a_hold_in_another_layout_ends_it() {
+        let dir = fresh_dir("native-held-back");
+        let niri = Compositor::start(&dir, BASE);
+        niri.upgrade(&dir, "");
+        let (waiter, updates) = events::waiter(events::view_of(initial_events(0)), 0);
+        let typing = Typing::Keys {
+            combos: vec!["ctrl+adiaeresis".to_owned()],
+            hold: Some(Duration::from_secs(5)),
+        };
+        let switch = async {
+            until_held(&niri).await;
+            report(&updates, &[1]);
+            tokio::time::sleep(LAYOUT_SETTLES * 2).await;
+            assert_ne!(niri.seen().held_keys(), Vec::<u32>::new());
+            niri.switch(0).await;
+            let back = Event::KeyboardLayoutSwitched { idx: 0 };
+            updates.send(Update::Event(2, Box::new(back))).unwrap();
+        };
+        let typed = type_through(&niri, &dir, typing, Some(waiter));
+        let (outcome, ()) = tokio::join!(typed, switch);
+        assert_eq!(outcome.unwrap().observed, Observed::Interrupted);
+        assert_eq!(niri.seen().held_keys(), Vec::<u32>::new());
+        assert_eq!(niri::keyboard_group(&niri.niri_socket()).await.unwrap(), 0);
+        marker_cleared(&niri, &dir).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A switch made once niri said which layout is active, which the release then undid, comes
+    /// back too, but not over one the user made before it.
+    #[tokio::test]
+    async fn a_switch_during_the_release_comes_back() {
+        for (left, expected) in [(0, 1), (1, 0)] {
+            let dir = fresh_dir("native-late-switch");
+            let niri = Compositor::start(&dir, BASE);
+            niri.upgrade(&dir, "");
+            let (waiter, updates) = events::waiter(events::view_of(initial_events(0)), 0);
+            let mut keyboard = Keyboard::bind(niri.display(), std::process::id())
+                .await
+                .unwrap();
+            let switches = Some(Switches::during(&waiter, 0));
+            report(&updates, &[1, 0]);
+            left_since(&mut keyboard, &niri.niri_socket(), switches, left)
+                .await
+                .unwrap();
+            let now = niri::keyboard_group(&niri.niri_socket()).await.unwrap();
+            assert_eq!(now, expected, "released in {left}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// A switch a key undid also comes back when the call is dropped before it saw it.
+    #[tokio::test]
+    async fn a_dropped_call_brings_back_a_switch_its_key_undid() {
+        let dir = fresh_dir("native-undone-dropped");
+        let niri = Compositor::start(&dir, BASE);
+        niri.upgrade(&dir, "");
+        let runtime = RuntimeDir::of(&niri.env(&dir)).unwrap();
+        runtime.create().unwrap();
+        let (mut device, keys) = typing(&niri, "éa").await;
+        let marker = Marker::pending("type_text", Vec::new());
+        device.marker = Some(Written::write(&runtime, marker).await.unwrap());
+        let (waiter, updates) = events::waiter(events::view_of(initial_events(0)), 0);
+        device.switches = Some(Switches::during(&waiter, 0));
+        niri.switch(1).await;
+        device.stroke(keys[0]).await.unwrap();
+        report(&updates, &[1, 0]);
+        assert_eq!(niri::keyboard_group(&niri.niri_socket()).await.unwrap(), 0);
+        drop(device);
+        marker_cleared(&niri, &dir).await;
+        assert_eq!(niri::keyboard_group(&niri.niri_socket()).await.unwrap(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The screen locking while a key is held lets it go at once, and the call fails with
     /// `screen_locked`, counting the key, which went down and came back up, as pressed.
     #[tokio::test]
@@ -1821,8 +2281,12 @@ mod tests {
             marker: None,
             group: 0,
             socket: Socket::unknown("no niri in this test"),
+            away: false,
+            switches: None,
             aftercare: None,
             ends: None,
+            turn: None,
+            updates: None,
         }
     }
 
@@ -1930,7 +2394,7 @@ mod tests {
         // The fixture's layouts have no `v`; any combination stands in for the paste key.
         let paste = Typing::keys(vec!["ctrl+a".to_owned()]);
         let (typed, ()) = tokio::join!(
-            type_with(&niri, &dir, paste, Some(waiter), setup),
+            Box::pin(type_with(&niri, &dir, paste, Some(waiter), setup)),
             admitting
         );
         let report = done.await.unwrap().unwrap();
@@ -1954,6 +2418,54 @@ mod tests {
             clipboard: Clipboard::Restored,
             detail: Some("after n".to_owned()),
         }
+    }
+
+    /// What `interrupted` says once niri, with layout 1 active, sent the `reported` events: nothing
+    /// when the call goes on.
+    async fn ended(reported: Vec<Event>) -> String {
+        let (mut waiter, updates) = events::waiter(events::view_of(initial_events(1)), 0);
+        for (number, event) in (1..).zip(reported) {
+            let update = Update::Event(number, Box::new(event));
+            updates.send(update).unwrap();
+        }
+        interrupted(&mut waiter, Some(1), 1, Duration::ZERO)
+            .await
+            .and_then(|outcome| outcome.detail)
+            .unwrap_or_default()
+    }
+
+    /// niri 26.12 taking on the call's own map reports it in its first layout, then the one
+    /// sent with it: no switch. A layout that stays away from the call's is one, and so is
+    /// focus leaving meanwhile.
+    #[tokio::test]
+    async fn only_a_layout_that_stays_switched_interrupts() {
+        let first = || Event::KeyboardLayoutSwitched { idx: 0 };
+        let swap = || Event::KeyboardLayoutsChanged {
+            keyboard_layouts: crate::test_support::wayland::layouts(0),
+        };
+        let back = || Event::KeyboardLayoutSwitched { idx: 1 };
+        let left = || Event::WindowFocusChanged { id: Some(2) };
+        assert_eq!(ended(vec![swap(), back()]).await, "");
+        assert_eq!(ended(vec![swap(), back(), swap(), back()]).await, "");
+        let switched = "the active keyboard layout changed";
+        assert!(ended(vec![first()]).await.starts_with(switched));
+        assert!(ended(vec![swap()]).await.starts_with(switched));
+        let moved = ended(vec![swap(), left(), back()]).await;
+        assert!(moved.starts_with("focus left the window"), "{moved}");
+    }
+
+    /// The event stream ending before a changed layout settles says that, not that the
+    /// layout switched.
+    #[tokio::test]
+    async fn a_stream_lost_while_the_layout_settles_is_uncertain() {
+        let (mut waiter, updates) = events::waiter(events::view_of(initial_events(1)), 0);
+        let first = Event::KeyboardLayoutSwitched { idx: 0 };
+        updates.send(Update::Event(1, Box::new(first))).unwrap();
+        updates.send(Update::Reset(2)).unwrap();
+        let outcome = interrupted(&mut waiter, Some(1), 1, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(outcome.observed, Observed::Uncertain);
     }
 
     /// The user focuses another window while the keeper admits the paste key, after niri

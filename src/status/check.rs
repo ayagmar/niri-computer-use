@@ -8,6 +8,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::Status;
+use crate::niri::version;
 use crate::stop_key;
 
 /// The text, and how many blockers it names.
@@ -52,7 +53,6 @@ struct View {
 #[derive(Debug, Deserialize)]
 struct NiriView {
     version: Option<String>,
-    ipc_crate: String,
     compat: Option<String>,
     event_stream: Option<String>,
     error: Option<ErrorView>,
@@ -169,20 +169,19 @@ fn niri(niri: &NiriView) -> Line {
         );
     }
     let version = niri.version.as_deref().unwrap_or("of an unknown version");
-    let supported = release(&niri.ipc_crate);
+    let supported = version::supported();
     if niri.event_stream.as_deref() == Some("schema_incompatible") {
         return Line::blocker(
             format!(
                 "niri {version}: sent events this build can't read, so every action is refused"
             ),
-            format!("run the niri this build is made for, {supported}"),
+            format!("run a niri this build is made for, {supported}"),
         );
     }
     match niri.compat.as_deref() {
         Some("ok") => Line::met(format!("niri {version}: supported")),
         Some("patch_warning") => Line::met(format!(
-            "niri {version}: supported, though this build was made for {}",
-            niri.ipc_crate
+            "niri {version}: supported, though this build was made for {supported}"
         )),
         _ => Line::blocker(
             format!("niri {version}: not supported by this build, so the tools only look"),
@@ -190,15 +189,6 @@ fn niri(niri: &NiriView) -> Line {
                 "run niri {supported}, which this build is made for, or a niri-computer-use release made for your niri"
             ),
         ),
-    }
-}
-
-/// The niri release a `niri-ipc` version is made for: `26.4.0` is niri `26.04`.
-fn release(ipc_crate: &str) -> String {
-    let mut parts = ipc_crate.split('.');
-    match (parts.next(), parts.next()) {
-        (Some(major), Some(minor)) => format!("{major}.{minor:0>2}"),
-        _ => ipc_crate.to_owned(),
     }
 }
 
@@ -411,7 +401,7 @@ mod tests {
             "engine": null,
             "display_error": null,
             "niri": {
-                "version": "26.04 (8ed0da4)", "ipc_crate": "26.4.0", "compat": "ok",
+                "version": "26.12 (916ab0a)", "ipc_crate": "26.12.0", "compat": "ok",
                 "event_stream": null, "error": null
             },
             "stop": false,
@@ -447,7 +437,7 @@ mod tests {
         assert_eq!(
             verdict.text,
             "\
-✓ niri 26.04 (8ed0da4): supported
+✓ niri 26.12 (916ab0a): supported
 ✓ lock state: unlocked, read from logind
 ✓ pointer: supported on these outputs
 ✓ grim: found
@@ -490,7 +480,7 @@ Not ready: 1 blocker."
                     ("/niri/compat", json!("read_only")),
                 ],
                 "✗ niri 25.11: not supported by this build, so the tools only look",
-                "fix: run niri 26.04, which",
+                "fix: run niri 26.04 or 26.12, which",
             ),
             (
                 &[

@@ -63,7 +63,9 @@ pub(crate) struct Engine {
     /// The notifications `notify_on_lease` sent.
     notices: Notices,
     /// What reads niri's config for `status.stop_key` and `acquire_desktop`'s warning.
-    stop_key: stop_key::Reader,
+    stop_key: stop_key::Reader<stop_key::Checked>,
+    /// Reads the keys niri keeps for itself, before the input tools send any.
+    shortcuts: stop_key::KeysReader,
     /// The last session id given out.
     last_session: AtomicU64,
     mode: status::Mode,
@@ -257,6 +259,7 @@ impl Engine {
             clipboard: Mutex::new(None),
             notices: Notices::default(),
             stop_key: stop_key::Reader::default(),
+            shortcuts: stop_key::KeysReader::default(),
             last_session: AtomicU64::new(0),
             mode: status::Mode::Standalone,
             fallback: None,
@@ -365,6 +368,7 @@ impl Engine {
             runtime: self.desk.runtime()?,
             policy: &settings.policy,
             a11y: self.a11y.as_ref(),
+            shortcuts: &self.shortcuts,
         })
     }
 

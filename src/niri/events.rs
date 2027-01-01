@@ -37,8 +37,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// Parse failures before the stream stops. Ordinary disconnects don't count.
 const PARSE_FAILURES: u32 = 2;
 /// The kinds of event the server never reads: only niri-ipc's `casts` state takes the
-/// screencast events, which nothing reads, and niri `main` after 26.04 sends
-/// `TouchpadToggled` on connect and whenever the touchpad is toggled, which the server
+/// screencast events, which nothing reads, and niri 26.12 sends `TouchpadToggled` on connect and whenever the touchpad is toggled, which the server
 /// never reads either. The waiters see no change in any of them. They are dropped before
 /// parsing, so one that doesn't parse, such as a cast of a kind or an event added after
 /// the pinned niri-ipc, doesn't end the stream. All of the screencast events are dropped,
@@ -1043,13 +1042,11 @@ mod tests {
     const OVERVIEW: &str = "{\"OverviewOpenedOrClosed\":{\"is_open\":false}}\n";
     const UNKNOWN: &str = "{\"NotARealEvent\":{}}\n";
     const CONFIG_FAILED: &str = "{\"ConfigLoaded\":{\"failed\":true}}\n";
-    /// A cast as niri `main` after 26.04 reports grim's capture, of a kind niri-ipc 26.4.0
-    /// doesn't have.
-    const CAST_OF_UNKNOWN_KIND: &str = "{\"CastsChanged\":{\"casts\":[{\"stream_id\":3,\"session_id\":1,\"kind\":\"ExtImageCopyCapture\",\"target\":{\"Output\":{\"name\":\"winit\"}},\"is_dynamic_target\":false,\"is_active\":true,\"pid\":40,\"pw_node_id\":null}]}}\n";
+    /// A cast as niri reports a capture, of a kind the pinned niri-ipc doesn't have.
+    const CAST_OF_UNKNOWN_KIND: &str = "{\"CastsChanged\":{\"casts\":[{\"stream_id\":3,\"session_id\":1,\"kind\":\"NotARealKind\",\"target\":{\"Output\":{\"name\":\"winit\"}},\"is_dynamic_target\":false,\"is_active\":true,\"pid\":40,\"pw_node_id\":null}]}}\n";
     /// The end of that cast, which parses, though no start of it was applied.
     const CAST_STOPPED: &str = "{\"CastStopped\":{\"stream_id\":3}}\n";
-    /// Sent by niri `main` after 26.04 on connect and when the touchpad is toggled;
-    /// niri-ipc 26.4.0 doesn't have this event variant.
+    /// Sent by niri 26.12 on connect and when the touchpad is toggled.
     const TOUCHPAD_TOGGLED: &str = "{\"TouchpadToggled\":{\"on\":true}}\n";
     /// The close of a window niri never reported, which niri-ipc's reducer panics on.
     const CLOSED_UNKNOWN: &str = "{\"WindowClosed\":{\"id\":42}}\n";
@@ -1280,8 +1277,8 @@ mod tests {
         assert_eq!(twice.state(), StreamState::SchemaIncompatible);
     }
 
-    // niri `main` after 26.04 sends such a cast after every grim capture and again in each
-    // connection's initial state, which twice ended the stream for good; its end then
+    // niri before 26.12 sent a cast of a kind niri-ipc 26.4.0 lacked after every grim capture
+    // and again in each connection's initial state, which twice ended the stream for good; its end then
     // parses, and applying it without its start panicked in niri-ipc's reducer.
     #[tokio::test(start_paused = true)]
     async fn a_cast_of_an_unknown_kind_keeps_the_stream_and_later_windows_apply() {
@@ -1308,7 +1305,7 @@ mod tests {
         assert_eq!(events.connection(), Some(1));
     }
 
-    // niri `main` after 26.04 sends `TouchpadToggled` in each connection's initial burst
+    // niri 26.12 sends `TouchpadToggled` in each connection's initial burst
     // and whenever the touchpad is toggled, which twice stopped the stream on connect.
     #[tokio::test(start_paused = true)]
     async fn touchpad_toggled_keeps_the_stream_and_later_windows_apply() {
