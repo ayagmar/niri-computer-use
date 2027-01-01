@@ -34,7 +34,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use niri_ipc::{LogicalOutput, WindowLayout};
+use niri_ipc::{LogicalOutput, Request, Response, WindowLayout};
 use serde_json::{Value, json};
 
 use crate::failure::{Context as _, Failure, Result};
@@ -482,8 +482,8 @@ fn scroll(session: &mut Session<'_>, client: &mut Client, wev: &Wev<'_>) -> Resu
 }
 
 /// Text and a chord into `wev` through the keyboard tools, a refused `expect` that types
-/// nothing, and key routing: Ctrl+Shift+F12 reaches `wev` while niri's bind for it, which
-/// touches `bind-fired`, doesn't fire.
+/// nothing, and key routing: niri's bind for Ctrl+Shift+F12, which touches `bind-fired`,
+/// doesn't fire, and the key reaches `wev` or, where niri would run the bind, is refused.
 fn keys(session: &mut Session<'_>, client: &mut Client, wev: &Wev<'_>) -> Result<()> {
     let id = wev_window(session, client)?;
     type_into_wev(session, client, wev)?;
@@ -529,20 +529,39 @@ fn routing(session: &mut Session<'_>, client: &mut Client, wev: &Wev<'_>, id: u6
         return Err(Failure::new("M4: bind-fired existed before the key"));
     }
     let start = wev.offset()?;
-    let routed = send_keys(
-        session,
-        client,
-        "key",
-        json!({"keys": ["ctrl+shift+F12"], "expect": {"window_id": id}}),
-    )?;
-    let seen = keyboard::observed(session, wev.log, start, 1, true)?;
-    keyboard::chord(&wev::keyboard::trace(&seen)?, "F12", 5, 1)?;
+    let bound = json!({"keys": ["ctrl+shift+F12"], "expect": {"window_id": id}});
+    if keys_skip_the_seat(session)? {
+        let routed = send_keys(session, client, "key", bound)?;
+        let seen = keyboard::observed(session, wev.log, start, 1, true)?;
+        keyboard::chord(&wev::keyboard::trace(&seen)?, "F12", 5, 1)?;
+        session.still_absent("m4-routing", Duration::from_secs(1), || {
+            marker.try_exists().context("check bind-fired")
+        })?;
+        return session.log(&format!(
+            "M4 key routing: one F12 with Control+Shift in wev, niri's bind didn't fire; {routed}"
+        ));
+    }
+    let refused = client.call(session, "key", bound)?;
+    if field(&refused, "/structuredContent/error") != "refused" {
+        return Err(Failure::new(format!(
+            "M4: expected niri's own shortcut to be refused, saw {refused}"
+        )));
+    }
     session.still_absent("m4-routing", Duration::from_secs(1), || {
-        marker.try_exists().context("check bind-fired")
+        Ok(marker.try_exists().context("check bind-fired")?
+            || wev::keyboard::has_input(&keyboard::since(wev.log, start)?))
     })?;
-    session.log(&format!(
-        "M4 key routing: one F12 with Control+Shift in wev, niri's bind didn't fire; {routed}"
-    ))
+    session.log("M4 key routing: niri's own shortcut was refused, nothing reached wev, niri's bind didn't fire")
+}
+
+/// Whether niri sends a virtual keyboard's keys straight to the client, as 26.04 does. Since
+/// 26.12 they go through the seat's keyboard: niri's binds run on them, and it drops the
+/// release of a key that isn't down.
+fn keys_skip_the_seat(session: &mut Session<'_>) -> Result<bool> {
+    let Response::Version(version) = session.request(&Request::Version)? else {
+        return Err(Failure::new("niri answered Version with something else"));
+    };
+    Ok(version.starts_with("26.04"))
 }
 
 /// Calls a keyboard tool and requires `observed: sent` with `focus: matched`.

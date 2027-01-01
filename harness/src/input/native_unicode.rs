@@ -364,8 +364,8 @@ pub(super) fn layout_change(
         "the new keymap after the switch",
     )?;
     // The release and restore after the call must not send the focused client back to
-    // the layout the call began in. niri's own layout index doesn't follow a virtual
-    // keyboard's group, so only the client shows it.
+    // the layout the call began in. On niri 26.04 only the client shows it, since niri's own
+    // layout index doesn't follow a virtual keyboard's group there.
     left_in(wev, offset, 1, "after the call")?;
     cancelled(session, client, wev, (serving, &directory, &base))?;
     write_config(&config, &original_config)?;
@@ -658,7 +658,7 @@ fn mid_call<T>(
     )?;
     match during {
         During::Extension(directory) => extension_sent(directory, before)?,
-        During::Ascii(wev) => wev_grew(wev, before)?,
+        During::Ascii(wev) => wev_typed(wev, before)?,
     }
     signal(serving, Signal::STOP)?;
     let changed = change(session);
@@ -669,11 +669,11 @@ fn mid_call<T>(
     Ok((outcome, changed))
 }
 
-/// Waits, polling every millisecond, until wev has printed past `offset`: the call's
-/// first keys.
-fn wev_grew(wev: &Wev<'_>, offset: usize) -> Result<()> {
+/// Waits, polling every millisecond, until wev has printed one of the call's keys after
+/// `offset`. It may print a keymap from before the call first.
+fn wev_typed(wev: &Wev<'_>, offset: usize) -> Result<()> {
     let until = Instant::now() + WAIT;
-    while wev.offset()? <= offset {
+    while trace(&keyboard::since(wev.log, offset)?)?.keys.is_empty() {
         if Instant::now() > until {
             return Err(Failure::new(
                 "M7 layout change: wev printed nothing of the ASCII call",
